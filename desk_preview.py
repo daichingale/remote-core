@@ -32,6 +32,7 @@ from displays import capture_display, list_displays, virtual_bounds
 from frame_cache import FrameCache
 from point import map_point
 from metrics import summarize_delivery
+from metrics_log import MetricsLog
 from quality import AdaptiveQuality
 from remote_input import (EVENT, MAX_EVENTS, KEY_DOWN, KEY_UP, LEFT_DOWN, LEFT_UP, MOVE,
                           RELEASE, RIGHT_DOWN, RIGHT_UP, WHEEL, InputBuffer, InputSession, WindowsInput,
@@ -388,7 +389,7 @@ def frames(address, port, ticket, fingerprint, stopped, clicks=None, connected=N
                 pass
 
 
-def run_host(address, port, relay=None):
+def run_host(address, port, relay=None, metrics_log=None):
     root = tk.Tk()
     root.title('Remote Core · 画面を共有')
     root.resizable(False, False)
@@ -471,6 +472,11 @@ def run_host(address, port, relay=None):
         stop_button.state(['!disabled'])
         status.set('共有コードを準備中…')
 
+        def report_delivery(p50, p95, n):
+            messages.put(('delivery', f'配信処理 {p50:.1f} ms / P95 {p95:.1f} ms · {n} 件'))
+            if metrics_log is not None:
+                metrics_log.add(round(p50, 2), round(p95, 2), n)
+
         def run():
             try:
                 with tempfile.TemporaryDirectory(prefix='remote-core-') as directory:
@@ -488,8 +494,7 @@ def run_host(address, port, relay=None):
                           relay=relay,
                           audio_factory=SpeakerCapture if audio_enabled else None,
                           audio_status=lambda text: messages.put(('audio', text)),
-                          report_delivery=lambda p50, p95, n: messages.put(
-                              ('delivery', f'配信処理 {p50:.1f} ms / P95 {p95:.1f} ms · {n} 件')))
+                          report_delivery=report_delivery)
             except Exception as exc:
                 if not stopped.is_set():
                     messages.put(('status', f'共有を終了しました · {exc}'))
@@ -571,7 +576,7 @@ def run_host(address, port, relay=None):
     root.mainloop()
 
 
-def run_view(initial_address, port, relay=None):
+def run_view(initial_address, port, relay=None, metrics_log=None):
     root = tk.Tk()
     root.title('Remote Core · 画面を見る')
     root.geometry('1050x700')
@@ -729,7 +734,14 @@ def run_view(initial_address, port, relay=None):
         if has_connected and not stopped.is_set() and now - tick >= 1:
             elapsed = now - tick
             scope = '操作許可' if can_click else '閲覧のみ'
-            status.set(f'{scope} · 表示 {shown / elapsed:.1f} FPS · 表示分 {received_bytes * 8 / elapsed / 1e6:.2f} Mbps')
+            fps, mbps = shown / elapsed, received_bytes * 8 / elapsed / 1e6
+            status.set(f'{scope} · 表示 {fps:.1f} FPS · 表示分 {mbps:.2f} Mbps')
+            if metrics_log is not None:
+                try:
+                    metrics_log.add(round(fps, 2), round(mbps, 3))
+                except OSError as exc:
+                    stop()
+                    messagebox.showerror('計測ファイル', str(exc), parent=root)
             tick, shown, received_bytes = now, 0, 0
         while not messages.empty():
             message = messages.get_nowait()
@@ -858,6 +870,7 @@ def main():
     parser.add_argument('--relay', metavar='HOST:PORT')
     parser.add_argument('--relay-key', type=Path, metavar='FILE')
     parser.add_argument('--route', metavar='HEX')
+    parser.add_argument('--metrics-log', type=Path, metavar='CSV')
     settings = parser.parse_args()
     relay = None
     if settings.relay or settings.relay_key or settings.route:
@@ -871,7 +884,14 @@ def main():
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     ctypes.WinDLL('user32').SetProcessDPIAware()
-    (run_host if settings.role == 'host' else run_view)(settings.address, settings.port, relay)
+    run = run_host if settings.role == 'host' else run_view
+    columns = ('p50_ms', 'p95_ms', 'samples') if settings.role == 'host' else ('display_fps', 'display_mbps')
+    with ExitStack() as cleanup:
+        try:
+            log = cleanup.enter_context(MetricsLog(settings.metrics_log, columns)) if settings.metrics_log else None
+        except OSError as exc:
+            parser.error(str(exc))
+        run(settings.address, settings.port, relay, log)
 
 
 if __name__ == '__main__':
