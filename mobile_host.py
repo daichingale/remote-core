@@ -4,6 +4,10 @@ import tkinter as tk
 from threading import Thread
 from tkinter import messagebox, ttk
 
+from PIL import ImageTk
+import qrcode
+from qrcode.image.pil import PilImage
+
 from displays import capture_display, list_displays, virtual_bounds
 from mobile_view import BrowserServer, BrowserSession, private_url
 
@@ -22,12 +26,21 @@ def run_mobile_host():
     monitor = ttk.Combobox(panel, values=[display.label for display in displays], state='readonly')
     monitor.current(0)
     monitor.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(4, 10))
+    qr = ttk.Label(panel)
+    qr.grid(row=4, column=0, columnspan=2)
+    qr.grid_remove()
     code = tk.StringVar(root)
-    ttk.Label(panel, text='スマホで入力する招待コード').grid(row=4, column=0, sticky='w')
-    ttk.Entry(panel, textvariable=code, state='readonly').grid(row=5, column=0, columnspan=2, sticky='ew')
+    ttk.Label(panel, text='手入力する場合の招待コード').grid(row=5, column=0, sticky='w')
+    ttk.Entry(panel, textvariable=code, state='readonly').grid(row=6, column=0, columnspan=2, sticky='ew')
     status = tk.StringVar(root, value='共有していません')
-    ttk.Label(panel, textvariable=status, wraplength=420).grid(row=6, column=0, columnspan=2, sticky='w', pady=10)
+    ttk.Label(panel, textvariable=status, wraplength=420).grid(row=7, column=0, columnspan=2, sticky='w', pady=10)
     server = None
+
+    def hide_invitation():
+        code.set('')
+        qr.configure(image='')
+        qr.image = None
+        qr.grid_remove()
 
     def start():
         nonlocal server
@@ -41,26 +54,31 @@ def run_mobile_host():
             return
         desktop = virtual_bounds(displays)
         session = BrowserSession(origin, lambda: capture_display(selected, desktop))
+        qr_bitmap = qrcode.make(session.invitation_url(), image_factory=PilImage, box_size=6, border=4)
+        qr_image = ImageTk.PhotoImage(qr_bitmap.get_image(), master=root)
         try:
             server = BrowserServer(session)
         except OSError:
             status.set('スマホ向けの共有を開始できませんでした。ほかの共有ウィンドウを閉じてください。')
             return
         Thread(target=server.serve_forever, kwargs={'poll_interval': .1}, daemon=True).start()
+        qr.configure(image=qr_image)
+        qr.image = qr_image
+        qr.grid()
         code.set(session.ticket)
         url.state(['readonly'])
         monitor.state(['disabled'])
         share.state(['disabled'])
         stop_button.state(['!disabled'])
-        status.set('スマホのブラウザーで上のアドレスを開き、招待コードを入力してください。有効期限は2分です。')
+        status.set('スマホのカメラでQRコードを読み取り、表示されたリンクを開いてください。有効期限は2分です。')
         root.after(250, update_status, session)
 
     def update_status(session):
         if server is None or server.session is not session:
             return
         state = session.status()
-        if state == 'active':
-            code.set('')
+        if state == 'active' and code.get():
+            hide_invitation()
             status.set('スマホに画面を共有中 · 閲覧のみ')
         elif state in ('closed', 'expired'):
             stop()
@@ -75,7 +93,7 @@ def run_mobile_host():
             server.shutdown()
             server.server_close()
             server = None
-        code.set('')
+        hide_invitation()
         url.state(['!readonly'])
         monitor.state(['!disabled'])
         share.state(['!disabled'])
@@ -87,8 +105,8 @@ def run_mobile_host():
         root.destroy()
 
     share = ttk.Button(panel, text='共有を開始', command=start)
-    share.grid(row=7, column=0, sticky='w')
+    share.grid(row=8, column=0, sticky='w')
     stop_button = ttk.Button(panel, text='共有を停止', command=stop, state='disabled')
-    stop_button.grid(row=7, column=1, sticky='e')
+    stop_button.grid(row=8, column=1, sticky='e')
     root.protocol('WM_DELETE_WINDOW', close)
     root.mainloop()

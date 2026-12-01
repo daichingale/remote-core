@@ -21,5 +21,5 @@
 python -m pip install -r requirements.txt -r requirements-audio.txt pyinstaller==6.22.3
 $pythonBase = python -c 'import sys; print(sys.base_prefix)'
 $pythonLicense = Join-Path $pythonBase 'LICENSE.txt'
-python -m PyInstaller --onedir --windowed --name 'Remote Core' --exclude-module av --copy-metadata pillow --copy-metadata cryptography --copy-metadata cffi --copy-metadata pyaudiowpatch --add-data "$pythonLicense`:licenses/Python" remote_core.py
+python -m PyInstaller --onedir --windowed --name 'Remote Core' --exclude-module av --copy-metadata pillow --copy-metadata cryptography --copy-metadata cffi --copy-metadata pyaudiowpatch --copy-metadata qrcode --copy-metadata colorama --add-data "$pythonLicense`:licenses/Python" remote_core.py
 ```

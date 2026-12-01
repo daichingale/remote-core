@@ -60,10 +60,9 @@ async function view() {
     }
 }
 
-form.addEventListener('submit', async (event) => {
-    event.preventDefault();
+async function join(ticket) {
+    if (button.disabled) return;
     button.disabled = true;
-    const ticket = code.value.trim();
     code.value = '';
     try {
         const response = await fetch('/join', {method: 'POST', body: ticket,
@@ -76,7 +75,27 @@ form.addEventListener('submit', async (event) => {
         button.disabled = false;
         status.textContent = '接続できませんでした。共有の状態と招待コードを確認してください。';
     }
+}
+
+form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    join(code.value.trim());
 });
+
+function openInvitation() {
+    const prefix = '#invite=';
+    if (!location.hash.startsWith(prefix)) return;
+    const ticket = location.hash.slice(prefix.length);
+    history.replaceState(null, '', location.pathname + location.search);
+    if (/^[A-Za-z0-9_-]{24}$/.test(ticket)) {
+        join(ticket);
+    } else {
+        status.textContent = '招待リンクを確認するか、PCの招待コードを入力してください。';
+    }
+}
+
+window.addEventListener('hashchange', openInvitation);
+openInvitation();
 '''.encode('utf-8')
 
 
@@ -100,6 +119,9 @@ class BrowserSession:
         self.closed = False
         self.jpeg = None
         self.next_frame = 0
+
+    def invitation_url(self):
+        return f'{self.origin}/#invite={self.ticket}'
 
     def join(self, candidate):
         with self.lock:

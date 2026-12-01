@@ -4,6 +4,7 @@ import threading
 import unittest
 from time import monotonic
 from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -41,6 +42,9 @@ class MobileViewTest(unittest.TestCase):
                             Origin=origin, **{'Content-Type': 'text/plain'})
 
     def test_private_origin_and_secure_single_view(self):
+        invite = urlsplit(self.session.invitation_url())
+        self.assertEqual((invite.scheme, invite.netloc, invite.path, invite.query), ('https', HOST, '/', ''))
+        self.assertEqual(invite.fragment, f'invite={self.session.ticket}')
         self.assertEqual(self.server.server_address[0], '127.0.0.1')
         self.assertEqual(self.request('GET', '/', Host='other.example')[0], 404)
         status, headers, body = self.request('GET', '/')
@@ -52,7 +56,7 @@ class MobileViewTest(unittest.TestCase):
         self.assertEqual(self.join(ticket='x' * 24)[0], 401)
         self.capture.assert_not_called()
 
-        status, headers, _ = self.join()
+        status, headers, _ = self.join(ticket=invite.fragment.removeprefix('invite='))
         self.assertEqual(status, 200)
         cookie, *flags = headers['Set-Cookie'].split('; ')
         self.assertTrue({'Secure', 'HttpOnly', 'SameSite=Strict'}.issubset(flags))
