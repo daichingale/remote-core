@@ -7,6 +7,7 @@ import ctypes
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+from importlib.util import find_spec
 import io
 import ipaddress
 import queue
@@ -453,7 +454,10 @@ def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
     refresh = ttk.Button(monitor_row, text='再検出', command=refresh_displays)
     refresh.pack(side='left', padx=(8, 0))
     ttk.Label(monitor_row, text='画質').pack(side='left', padx=(12, 6))
-    profile = ttk.Combobox(monitor_row, values=('自動（JPEG）', '文字優先（PNG）', '動画優先（H.264）'),
+    profiles = ['自動（JPEG）', '文字優先（PNG）']
+    if find_spec('av') is not None:
+        profiles.append('動画優先（H.264）')
+    profile = ttk.Combobox(monitor_row, values=profiles,
                            width=18, state='readonly')
     profile.pack(side='left')
     profile.current(0)
