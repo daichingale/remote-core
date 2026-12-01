@@ -1,5 +1,6 @@
 import http.client
 import io
+import json
 import threading
 import unittest
 from time import monotonic
@@ -9,6 +10,8 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from mobile_view import BrowserServer, BrowserSession, private_url
+from remote_input import EVENT, LEFT_DOWN, MOVE
+from test_remote_input import Recorder
 
 
 ORIGIN = 'https://pc.example.ts.net:8443'
@@ -17,8 +20,8 @@ HOST = 'pc.example.ts.net:8443'
 
 class MobileViewTest(unittest.TestCase):
     def setUp(self):
-        self.capture = Mock(side_effect=lambda: Image.new('RGB', (1600, 900), '#112e60'))
-        self.session = BrowserSession(ORIGIN, self.capture)
+        self.capture = Mock(side_effect=lambda index: Image.new('RGB', (1600, 900), ['#112e60', '#80a012'][index]))
+        self.session = BrowserSession(ORIGIN, self.capture, ['ディスプレイ1'])
         self.server = BrowserServer(self.session, port=0)
         worker = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .05})
         worker.start()
@@ -41,6 +44,10 @@ class MobileViewTest(unittest.TestCase):
         return self.request('POST', '/join', data=self.session.ticket if ticket is None else ticket,
                             Origin=origin, **{'Content-Type': 'text/plain'})
 
+    def command(self, path, data, cookie='', generation=1, origin=ORIGIN):
+        return self.request('POST', path, data=data, Cookie=cookie, Origin=origin,
+                            **{'Content-Type': 'application/octet-stream', 'X-Remote-Generation': str(generation)})
+
     def test_private_origin_and_secure_single_view(self):
         invite = urlsplit(self.session.invitation_url())
         self.assertEqual((invite.scheme, invite.netloc, invite.path, invite.query), ('https', HOST, '/', ''))
@@ -61,13 +68,55 @@ class MobileViewTest(unittest.TestCase):
         cookie, *flags = headers['Set-Cookie'].split('; ')
         self.assertTrue({'Secure', 'HttpOnly', 'SameSite=Strict'}.issubset(flags))
         self.assertEqual(self.join()[0], 401)
+        self.assertEqual(self.command('/input', EVENT.pack(LEFT_DOWN, 1, 1), cookie)[0], 403)
+        self.assertEqual(self.command('/display', b'\1', cookie)[0], 400)
         status, headers, jpeg = self.request('GET', '/frame', Cookie=cookie)
         self.assertEqual(status, 200)
         self.assertEqual(headers['Content-Type'], 'image/jpeg')
         with Image.open(io.BytesIO(jpeg)) as image:
-            self.assertEqual(image.size, (1280, 720))
+            self.assertEqual(image.size, (960, 540))
+        self.session.next_frame = 0
+        status, _, body = self.request('GET', '/frame', Cookie=cookie, **{'X-Remote-Frame': headers['X-Remote-Frame']})
+        self.assertEqual((status, body), (204, b''))
         self.session.stop()
         self.assertEqual(self.request('GET', '/frame', Cookie=cookie)[0], 401)
+
+    def test_authorized_control_and_display_generation(self):
+        recorders = [Recorder(), Recorder()]
+        for recorder in recorders:
+            recorder.text = Mock()
+        self.session.displays.append('ディスプレイ2')
+        self.session.input_factory = recorders.__getitem__
+        status, headers, body = self.join()
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {'displays': self.session.displays, 'display': 0, 'generation': 1, 'control': True})
+        cookie = headers['Set-Cookie'].split(';', 1)[0]
+        down = EVENT.pack(LEFT_DOWN, 33, 55)
+        self.assertEqual(self.command('/input', down, cookie)[0], 409)
+        first = self.request('GET', '/frame', Cookie=cookie)
+        self.assertEqual(self.command('/input', down, cookie, origin='https://other.example')[0], 403)
+        self.assertEqual(self.command('/input', down)[0], 403)
+        self.assertEqual(self.command('/input', down, cookie)[0], 204)
+        self.assertEqual(recorders[0].events, [('move', 33, 55), ('button', 'left', True)])
+        status, _, body = self.command('/display', b'\1', cookie)
+        self.assertEqual((status, json.loads(body)), (200, {'generation': 2}))
+        self.assertEqual(recorders[0].events[-1], ('button', 'left', False))
+        second = self.request('GET', '/frame', Cookie=cookie, **{'X-Remote-Frame': first[1]['X-Remote-Frame']})
+        self.assertEqual((second[0], second[1]['X-Remote-Generation']), (200, '2'))
+        self.assertNotEqual(first[2], second[2])
+        self.assertEqual(self.command('/input', down, cookie)[0], 409)
+        self.assertEqual(self.command('/input', EVENT.pack(MOVE, 65000, 100), cookie, generation=2)[0], 204)
+        self.assertEqual(recorders[1].events, [('move', 65000, 100)])
+        self.assertEqual(self.command('/text', '日本語'.encode(), cookie, generation=2)[0], 204)
+        recorders[1].text.assert_called_once_with('日本語')
+        self.assertEqual(self.command('/text', b'\x00', cookie, generation=2)[0], 400)
+        self.assertEqual(self.command('/input', down, cookie, generation=2)[0], 204)
+        self.session.last_input = monotonic() - 3
+        self.assertEqual(self.session.status(), 'active')
+        self.assertEqual(recorders[1].events[-1], ('button', 'left', False))
+        self.assertEqual(self.command('/input', down, cookie, generation=2)[0], 204)
+        self.session.stop()
+        self.assertEqual(recorders[1].events[-1], ('button', 'left', False))
 
     def test_expired_ticket_and_url_scope(self):
         self.session.expires = monotonic() - 1

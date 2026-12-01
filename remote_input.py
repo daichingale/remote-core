@@ -171,5 +171,19 @@ class WindowsInput:
         flags = (0 if pressed else 0x0002) | (0x0001 if key in EXTENDED else 0)
         self._send(_Input(1, _InputData(key=_Keyboard(key, 0, flags, 0, 0))))
 
+    def text(self, value):
+        encoded = value.encode('utf-16-le')
+        events = [
+            _Input(1, _InputData(key=_Keyboard(0, unit, flags, 0, 0)))
+            for unit, in struct.iter_unpack('<H', encoded)
+            for flags in (0x0004, 0x0006)
+        ]
+        batch = (_Input * len(events))(*events)
+        sent = self._user32.SendInput(len(batch), batch, ctypes.sizeof(_Input))
+        if sent != len(batch):
+            if sent % 2:
+                self._send(batch[sent])
+            raise OSError('Windowsが文字入力を受け付けませんでした。')
+
     def wheel(self, steps):
         self._send(_Input(0, _InputData(mouse=_Mouse(0, 0, (steps * 120) & 0xFFFFFFFF, 0x0800, 0, 0))))
