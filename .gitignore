@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.pem
+*.key
+opencode.json
+opencode.jsonc
+*.jsonl
