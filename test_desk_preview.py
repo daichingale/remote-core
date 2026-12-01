@@ -9,6 +9,7 @@ from PIL import Image
 
 from audio import AudioPacket
 from desk_preview import create_tls, encode_image, frames, lan_address, serve
+from invitation import create_invitation, parse_pairing
 from remote_input import InputBuffer, KEY_DOWN, LEFT_DOWN, MOVE
 from test_remote_input import Recorder
 
@@ -153,7 +154,8 @@ class DeskPreviewTest(unittest.TestCase):
                           click=None if full_control else lambda x, y: delivered_clicks.append((x, y)),
                           allow_same_host=allow_click or send_audio, input_factory=(lambda: recorder) if full_control else None,
                           lossless=full_control, offers=offers, report_file=transfers.append,
-                          ready=listening.put, file_offer=(lambda _name, _size: upload_target) if send_document else None,
+                          ready=lambda port: listening.put(create_invitation(address, port, ticket.decode('ascii'), fingerprint)),
+                          file_offer=(lambda _name, _size: upload_target) if send_document else None,
                           audio_factory=Capture if send_audio else None)
                 except Exception as exc:
                     server_errors.append(exc)
@@ -161,11 +163,11 @@ class DeskPreviewTest(unittest.TestCase):
             thread = threading.Thread(target=worker)
             thread.start()
             try:
-                port = listening.get(timeout=3)
+                pairing = parse_pairing(listening.get(timeout=3), '192.168.1.25', 1024)
                 with self.assertRaisesRegex(ValueError, '指紋'):
-                    next(frames(address, port, ticket, '0' * 64, stop))
+                    next(frames(pairing.address, pairing.port, pairing.ticket, '0' * 64, stop))
                 with self.assertRaisesRegex(ValueError, '共有コード'):
-                    next(frames(address, port, b'0' * len(ticket), fingerprint, stop))
+                    next(frames(pairing.address, pairing.port, b'0' * len(ticket), pairing.fingerprint, stop))
                 self.assertFalse(started.is_set())
 
                 clicks = queue.Queue()
@@ -174,7 +176,7 @@ class DeskPreviewTest(unittest.TestCase):
                 controls.add(LEFT_DOWN, 100, 200)
                 controls.add(MOVE, 300, 400)
                 controls.add(KEY_DOWN, ord('A'))
-                stream = frames(address, port, ticket, fingerprint, stop, clicks,
+                stream = frames(pairing.address, pairing.port, pairing.ticket, pairing.fingerprint, stop, clicks,
                                 connection_modes.append, controls, accept if send_document else None,
                                 offers=uploads if send_document else None,
                                 playback_factory=(lambda _packet: Playback()) if send_audio else None)

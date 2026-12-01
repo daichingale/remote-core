@@ -31,6 +31,7 @@ from PIL import Image, ImageGrab, ImageTk
 from audio import AUDIO_MARKER, AudioPacket, SpeakerCapture, SpeakerPlayback
 from displays import capture_display, list_displays, virtual_bounds
 from frame_cache import FrameCache
+from invitation import create_invitation, lan_address, parse_pairing
 from point import map_point
 from metrics import summarize_delivery
 from metrics_log import MetricsLog
@@ -50,14 +51,6 @@ TICKET_LIFETIME = 120
 MAX_FRAME = 8 * 1024 * 1024
 FRAME = struct.Struct('!I')
 POINT = struct.Struct('!HH')
-NETWORKS = tuple(map(ipaddress.ip_network, ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
-
-
-def lan_address(value):
-    address = ipaddress.IPv4Address(value)
-    if not any(address in network for network in NETWORKS):
-        raise ValueError('ループバックまたはプライベートIPv4アドレスを指定してください。')
-    return str(address)
 
 
 def receive_exact(stream, length):
@@ -465,7 +458,23 @@ def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
     profile.pack(side='left')
     profile.current(0)
     link = tk.StringVar()
-    ttk.Entry(panel, textvariable=link, width=75, state='readonly').grid(sticky='ew', pady=8)
+    invite_row = ttk.Frame(panel)
+    invite_row.grid(sticky='ew', pady=8)
+    invite_row.columnconfigure(0, weight=1)
+    ttk.Entry(invite_row, textvariable=link, width=75, state='readonly').grid(row=0, column=0, sticky='ew')
+
+    def copy_invitation():
+        if link.get():
+            try:
+                root.clipboard_clear()
+                root.clipboard_append(link.get())
+            except tk.TclError:
+                status.set('コピーできませんでした。コードを選んでコピーしてください。')
+            else:
+                status.set('コピーしました · 接続相手に渡してください')
+
+    copy_button = ttk.Button(invite_row, text='コピー', command=copy_invitation, state='disabled')
+    copy_button.grid(row=0, column=1, padx=(8, 0))
     allow_click = tk.BooleanVar(value=False)
     click_option = ttk.Checkbutton(panel, text='接続相手にマウスとキー操作を許可', variable=allow_click)
     click_option.grid(sticky='w', pady=(0, 8))
@@ -528,7 +537,8 @@ def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
                 with tempfile.TemporaryDirectory(prefix='remote-core-') as directory:
                     context, fingerprint = create_tls(directory)
                     ticket = secrets.token_hex(16)
-                    messages.put(('ready', f'{ticket}.{fingerprint}'))
+                    if relay is not None:
+                        messages.put(('ready', f'{ticket}.{fingerprint}'))
                     serve(address, port, ticket.encode('ascii'), context, stopped,
                           lambda value: messages.put(('live', value)),
                           capture=lambda: capture_display(selected, desktop),
@@ -541,6 +551,8 @@ def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
                           relay=relay,
                           audio_factory=SpeakerCapture if audio_enabled else None,
                           audio_status=lambda text: messages.put(('audio', text)),
+                          ready=lambda live_port: messages.put(
+                              ('ready', create_invitation(address, live_port, ticket, fingerprint))),
                           report_delivery=report_delivery)
             except Exception as exc:
                 if not stopped.is_set():
@@ -556,6 +568,7 @@ def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
         status.set('共有を停止中…')
         delivery.set('')
         link.set('')
+        copy_button.state(['disabled'])
         stop_button.state(['disabled'])
         send_button.state(['disabled'])
 
@@ -577,10 +590,12 @@ def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
             kind, value = message
             if kind == 'ready' and not stopped.is_set():
                 link.set(value)
+                copy_button.state(['!disabled'])
                 status.set('接続待ち · 共有コードの有効期限は2分')
             elif kind in ('status', 'live') and not stopped.is_set():
                 status.set(value)
                 link.set('')
+                copy_button.state(['disabled'])
                 if kind == 'live':
                     send_button.state(['disabled'] if value.endswith('再接続待ち') else ['!disabled'])
             elif kind == 'file' and not stopped.is_set():
@@ -594,6 +609,7 @@ def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
                     root.destroy()
                     return
                 link.set('')
+                copy_button.state(['disabled'])
                 delivery.set('')
                 if not status.get().startswith('共有を終了しました ·'):
                     status.set('共有していません')
@@ -647,8 +663,9 @@ def run_view(initial_address, port, relay=None, metrics_log=None, native_manifes
     ttk.Label(bar, text='アドレス' if relay is None else 'リレー').grid(row=0, column=0, padx=(0, 6))
     ttk.Entry(bar, textvariable=address, width=17, state='normal' if relay is None else 'readonly').grid(
         row=0, column=1, padx=(0, 12))
-    ttk.Label(bar, text='共有コード').grid(row=0, column=2, padx=(0, 6))
-    ttk.Entry(bar, textvariable=code, show='•').grid(row=0, column=3, sticky='ew')
+    ttk.Label(bar, text='招待コード' if relay is None else '共有コード').grid(row=0, column=2, padx=(0, 6))
+    code_entry = ttk.Entry(bar, textvariable=code, show='•')
+    code_entry.grid(row=0, column=3, sticky='ew')
     ttk.Label(root, textvariable=status, padding=(12, 0, 12, 8)).grid(row=1, sticky='w')
     canvas = tk.Label(root, background='#18212e', borderwidth=0, padx=0, pady=0, takefocus=True)
     canvas.grid(row=2, sticky='nsew')
@@ -672,14 +689,16 @@ def run_view(initial_address, port, relay=None, metrics_log=None, native_manifes
     def start():
         nonlocal shown, received_bytes, tick, has_connected, can_click, image_rect, current_frame, last_point
         try:
-            endpoint = lan_address(address.get().strip()) if relay is None else relay.address[0]
-            ticket, fingerprint = code.get().strip().lower().split('.', maxsplit=1)
-            if (len(ticket) != 32 or len(fingerprint) != 64
-                    or len(bytes.fromhex(ticket)) != 16 or len(bytes.fromhex(fingerprint)) != 32):
-                raise ValueError('bad lengths')
+            if relay is not None and code.get().strip().startswith('RC1 '):
+                raise ValueError('Direct invitation cannot be used in relay mode')
+            pairing = parse_pairing(code.get(), address.get().strip() if relay is None else '127.0.0.1', port)
         except ValueError:
-            status.set('アドレスと共有コードを確認してください。')
+            status.set('招待コード、またはアドレスと共有コードを確認してください。')
             return
+        endpoint = pairing.address if relay is None else relay.address[0]
+        endpoint_port = pairing.port
+        if relay is None:
+            address.set(endpoint)
         code.set('')
         stopped.clear()
         playback = SpeakerPlayback if listen_audio.get() else None
@@ -703,7 +722,7 @@ def run_view(initial_address, port, relay=None, metrics_log=None, native_manifes
         status.set('接続中…')
 
         def run():
-            credential = ticket.encode('ascii')
+            credential = pairing.ticket
             resume_deadline = None
             paired = False
 
@@ -714,7 +733,7 @@ def run_view(initial_address, port, relay=None, metrics_log=None, native_manifes
             try:
                 while not stopped.is_set():
                     try:
-                        for item in frames(endpoint, port, credential, fingerprint, stopped,
+                        for item in frames(endpoint, endpoint_port, credential, pairing.fingerprint, stopped,
                                            connected=messages.put, controls=controls,
                                            file_offer=lambda name, size: await_destination(messages, stopped, name, size),
                                            file_result=messages.put, resume_ticket=update_ticket, offers=offers,
@@ -902,6 +921,7 @@ def run_view(initial_address, port, relay=None, metrics_log=None, native_manifes
     send_button.grid(row=0, column=6, padx=(8, 0))
     audio_option = ttk.Checkbutton(bar, text='音声を再生', variable=listen_audio)
     audio_option.grid(row=0, column=7)
+    code_entry.bind('<Return>', lambda _event: start_button.invoke())
     menu = tk.Menu(root)
     view_menu = tk.Menu(menu, tearoff=False)
     view_menu.add_command(label='全画面表示を切り替え', accelerator='F11', command=fullscreen)
