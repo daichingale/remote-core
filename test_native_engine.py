@@ -31,9 +31,18 @@ class NativeEngineTest(unittest.TestCase):
 
     def test_failed_isolation_probe_prevents_launch(self):
         with (patch('native_engine.build_command', return_value=['native.exe']) as build,
+              patch('native_engine.verified_sciter'),
               patch('native_engine.probe', side_effect=ValueError),
               patch('native_engine.subprocess.Popen') as run):
             with self.assertRaises(ValueError):
                 launch_verified(Path('manifest.json'), '127.0.0.1')
         build.assert_called_once_with(Path('manifest.json'), '127.0.0.1')
         run.assert_not_called()
+
+    def test_unverified_dll_prevents_all_execution(self):
+        with (patch('native_engine.build_command', return_value=['native.exe']),
+              patch('native_engine.verified_sciter', side_effect=ValueError),
+              patch('native_engine.probe') as probe):
+            with self.assertRaises(ValueError):
+                launch_verified(Path('manifest.json'))
+        probe.assert_not_called()

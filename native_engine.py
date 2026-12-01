@@ -50,8 +50,8 @@ def probe(executable):
 def launch_verified(manifest, address=None):
     command = build_command(manifest, address)
     executable = Path(command[0])
-    probe(executable)
     verified_sciter(manifest)
+    probe(executable)
     return subprocess.Popen(command, cwd=executable.parent)
 
 
@@ -68,7 +68,9 @@ def main():
         if args.verify:
             print(build_command(args.manifest)[0])
         elif args.probe:
-            name, settings = probe(Path(build_command(args.manifest)[0]))
+            executable = Path(build_command(args.manifest)[0])
+            verified_sciter(args.manifest)
+            name, settings = probe(executable)
             print(f'{name}: {settings}')
         else:
             launch_verified(args.manifest, args.connect)
