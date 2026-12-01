@@ -30,6 +30,20 @@ MAIN_DIAGNOSTICS = '''    #[cfg(windows)]
         return;
     }
 '''
+DIRECT_START = '            match hbb_common::tcp::listen_any(port as _).await {'
+DIRECT_LOOPBACK = '''            let listener_result = if std::env::var_os("REMOTE_CORE_LAB_LOOPBACK_ONLY").is_some() {
+                hbb_common::tcp::new_listener((std::net::Ipv4Addr::LOCALHOST, port as u16), false).await
+            } else {
+                hbb_common::tcp::listen_any(port as u16).await
+            };
+            match listener_result {'''
+CONSENT_START = '''                self.try_start_cm(lr.my_id, lr.my_name, false);
+                if hbb_common::get_version_number(&lr.version)'''
+CONSENT_MARKER = '''                self.try_start_cm(lr.my_id, lr.my_name, false);
+                if std::env::var_os("REMOTE_CORE_LAB_LOOPBACK_ONLY").is_some() {
+                    log::info!("Remote Core lab: native session is awaiting host consent");
+                }
+                if hbb_common::get_version_number(&lr.version)'''
 
 
 def git(directory, *args):
@@ -45,6 +59,19 @@ def isolate(text):
         else:
             raise ValueError('The source does not match the pinned compatibility baseline.')
     return text
+
+
+def update_source(source, relative, original, replacement):
+    path = source / relative
+    pristine = git(source, 'show', f'HEAD:{relative}') + '\n'
+    if pristine.count(original) != 1 or path.is_symlink():
+        raise ValueError(f'The pinned source file changed: {relative}')
+    expected = pristine.replace(original, replacement, 1)
+    current = path.read_text(encoding='utf-8')
+    if current not in (pristine, expected):
+        raise ValueError(f'The source file contains unexpected edits: {relative}')
+    if current != expected:
+        path.write_text(expected, encoding='utf-8', newline='\n')
 
 
 def prepare(source):
@@ -64,17 +91,9 @@ def prepare(source):
         raise ValueError('The config file has local edits outside the isolation changes.')
     if current != isolated:
         target.write_text(isolated, encoding='utf-8', newline='\n')
-    relative_main = 'src/main.rs'
-    main_file = source / relative_main
-    main = git(source, 'show', f'HEAD:{relative_main}') + '\n'
-    if main.count(MAIN_START) != 1 or main_file.is_symlink():
-        raise ValueError('The native entry point differs from the pinned baseline.')
-    probed = main.replace(MAIN_START, MAIN_DIAGNOSTICS + MAIN_START, 1)
-    present = main_file.read_text(encoding='utf-8')
-    if present not in (main, probed):
-        raise ValueError('The native entry point contains unexpected edits.')
-    if present != probed:
-        main_file.write_text(probed, encoding='utf-8', newline='\n')
+    update_source(source, 'src/main.rs', MAIN_START, MAIN_DIAGNOSTICS + MAIN_START)
+    update_source(source, 'src/rendezvous_mediator.rs', DIRECT_START, DIRECT_LOOPBACK)
+    update_source(source, 'src/server/connection.rs', CONSENT_START, CONSENT_MARKER)
     return target
 
 

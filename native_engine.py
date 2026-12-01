@@ -2,10 +2,11 @@
 
 import argparse
 import ipaddress
+import os
 from pathlib import Path
 import subprocess
 
-from engine_artifact import verified_executable, verified_sciter
+from engine_artifact import verified_executable, verified_sciter, verified_ui
 
 LAB_NETWORKS = tuple(map(ipaddress.ip_network, ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 
@@ -51,8 +52,25 @@ def launch_verified(manifest, address=None):
     command = build_command(manifest, address)
     executable = Path(command[0])
     verified_sciter(manifest)
+    verified_ui(manifest)
     probe(executable)
-    return subprocess.Popen(command, cwd=executable.parent)
+    return subprocess.Popen(command, cwd=executable.parent, env=isolated_environment(executable))
+
+
+def isolated_environment(executable):
+    root = executable.parent.resolve(strict=True)
+    custom = root / 'custom.txt'
+    if custom.exists() or custom.is_symlink():
+        raise ValueError('独自設定で隔離名が上書きされるため起動できません。')
+    profile = root / 'remote-core-lab'
+    profile.mkdir(exist_ok=True)
+    if profile.resolve() != profile:
+        raise ValueError('互換エンジンの保存先がバンドル外を指しています。')
+    temporary = profile / 'temp'
+    temporary.mkdir(exist_ok=True)
+    if temporary.resolve() != temporary:
+        raise ValueError('互換エンジンの一時フォルダーがバンドル外を指しています。')
+    return {**os.environ, 'TEMP': str(temporary), 'TMP': str(temporary)}
 
 
 def main():
@@ -70,6 +88,7 @@ def main():
         elif args.probe:
             executable = Path(build_command(args.manifest)[0])
             verified_sciter(args.manifest)
+            verified_ui(args.manifest)
             name, settings = probe(executable)
             print(f'{name}: {settings}')
         else:

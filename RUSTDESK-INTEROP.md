@@ -14,4 +14,6 @@ Remote Core同士は現在のTLSセッションを使います。RustDeskに接�
 
 隔離コピーの `RemoteCoreLab` は、設定とログを実行ファイルの隣に保存し、IPC名を既存RustDeskと分離します。初期の接続先検索はループバックです。`prepare_native_source.py` は、固定したソースの別コピーにだけこの差分を適用するためのツールです。上流のソースを組み込む場合は、構成と配布方法が決まった段階で[上流のライセンス](https://github.com/rustdesk/rustdesk/blob/1.4.9/LICENCE)を確認します。
 
-互換エンジンをビルドした後、`python -m native_manifest RemoteCoreLab.exe engine.json` で、実行ファイルと隣に置いた `sciter.dll` を検証し、ハッシュを記録します。`python -m native_engine engine.json --probe` で設定フォルダーとIPC名を確認します。Remote Coreの `host` / `view` に `--native-engine engine.json` を追加すると、隔離したエンジンを起動する操作が表示されます。双方向の相互接続は別PCで検証するまで未確認です。[RustDeskの直接IP接続設定](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/#direct-server)
+互換エンジンは `cargo build --bin rustdesk --locked --offline` でWindows x64のビルドに成功しました。実行ファイルと隣に置いた `sciter.dll`、`src/ui` の画面ファイルを `python -m native_manifest RemoteCoreLab.exe engine.json` で検証し、ハッシュを記録します。`python -m native_engine engine.json --probe` で設定フォルダーとIPC名を確認します。Remote Coreの `host` / `view` に `--native-engine engine.json` を追加すると、隔離したエンジンを起動する操作が表示されます。[RustDeskの直接IP接続設定](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/#direct-server)
+
+同じPCで、隔離したホストとクライアントを別プロセスとして起動し、ポートをループバックだけに限定して直接接続を試しました。上流のセッション処理がホストの同意待ちに到達したことを確認しました。テストでは同意を与えていないため、画像・入力は交換していません。別々のWindows PCと未変更のRustDeskクライアントを使う双方向の相互接続、共有開始後の画面と操作は未検証です。

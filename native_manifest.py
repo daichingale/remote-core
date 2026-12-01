@@ -53,6 +53,7 @@ def write_manifest(executable: Path, output: Path) -> Path:
         'executable': executable.name,
         'sha256': sha256,
         'sciter_sha256': sciter_sha256,
+        'ui_assets': engine_artifact.ui_hashes(directory),
     }
 
     # Use output.open('x', ...) to reject overwrites; json.dump with indent=2 and trailing newline

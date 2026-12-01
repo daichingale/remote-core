@@ -1,8 +1,9 @@
 from pathlib import Path
+import tempfile
 from unittest.mock import patch
 import unittest
 
-from native_engine import build_command, direct_target, launch_verified, parse_probe
+from native_engine import build_command, direct_target, isolated_environment, launch_verified, parse_probe
 
 
 class NativeEngineTest(unittest.TestCase):
@@ -32,6 +33,7 @@ class NativeEngineTest(unittest.TestCase):
     def test_failed_isolation_probe_prevents_launch(self):
         with (patch('native_engine.build_command', return_value=['native.exe']) as build,
               patch('native_engine.verified_sciter'),
+              patch('native_engine.verified_ui'),
               patch('native_engine.probe', side_effect=ValueError),
               patch('native_engine.subprocess.Popen') as run):
             with self.assertRaises(ValueError):
@@ -46,3 +48,16 @@ class NativeEngineTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launch_verified(Path('manifest.json'))
         probe.assert_not_called()
+
+    def test_native_process_temp_folder_is_private_and_custom_settings_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder).resolve()
+            engine = directory / 'RemoteCoreLab.exe'
+            environment = isolated_environment(engine)
+            temp = directory / 'remote-core-lab' / 'temp'
+            self.assertEqual(environment['TEMP'], str(temp))
+            self.assertEqual(environment['TMP'], str(temp))
+            self.assertTrue(temp.is_dir())
+            (directory / 'custom.txt').write_text('unexpected')
+            with self.assertRaises(ValueError):
+                isolated_environment(engine)

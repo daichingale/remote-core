@@ -11,6 +11,8 @@ import struct
 
 FILENAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.exe', re.IGNORECASE | re.ASCII)
 DIGEST = re.compile(r'[0-9a-fA-F]{64}')
+UI_FILE = re.compile(r'[A-Za-z0-9_-]+\.(?:html|css|tis)', re.ASCII)
+UI_ENTRY_POINTS = frozenset(('index.html', 'remote.html', 'cm.html', 'install.html'))
 
 
 def _manifest(path):
@@ -65,3 +67,26 @@ def verified_executable(manifest: Path) -> Path:
 def verified_sciter(manifest: Path) -> Path:
     directory, data = _manifest(manifest)
     return _verified_pe(directory, 'sciter.dll', data.get('sciter_sha256'))
+
+
+def ui_hashes(directory):
+    ui = directory / 'src' / 'ui'
+    if ui.resolve(strict=True) != ui:
+        raise ValueError('UI files must be in the bundle directory')
+    assets = {}
+    for path in ui.iterdir():
+        if (not path.is_file() or path.is_symlink() or not UI_FILE.fullmatch(path.name)
+                or path.resolve(strict=True).parent != ui):
+            raise ValueError('Unexpected native UI asset')
+        with path.open('rb') as stream:
+            assets[path.name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    if not UI_ENTRY_POINTS.issubset(assets) or len(assets) > 64:
+        raise ValueError('Native UI assets are incomplete or excessive')
+    return dict(sorted(assets.items()))
+
+
+def verified_ui(manifest: Path):
+    directory, data = _manifest(manifest)
+    expected = data.get('ui_assets')
+    if not isinstance(expected, dict) or ui_hashes(directory) != expected:
+        raise ValueError('Native UI assets do not match the manifest')
