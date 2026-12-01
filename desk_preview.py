@@ -40,6 +40,7 @@ from remote_input import (EVENT, MAX_EVENTS, KEY_DOWN, KEY_UP, LEFT_DOWN, LEFT_U
 from relay import RelayEndpoint, load_key, token
 from rustdesk_launcher import launch as launch_rustdesk
 from transfer import FILE_MARKER, MAX_FILE, read_offer, receive_file, send_file
+from video_stream import VIDEO_MARKER, VIDEO_OFFER, VideoDecoder, VideoTrack
 
 
 PORT = 49435
@@ -160,7 +161,7 @@ def encode_image(image, preset, lossless=False):
 def serve(address, port, ticket, context, stopped, notify, capture=ImageGrab.grab,
           click=None, allow_same_host=False, input_factory=None, report_delivery=None, lossless=False,
           offers=None, report_file=None, ready=None, resume_window=0, file_offer=None, relay=None,
-          audio_factory=None, audio_status=None):
+          audio_factory=None, audio_status=None, video=False):
     with ExitStack() as cleanup_listener:
         if relay is None:
             listener = cleanup_listener.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
@@ -222,7 +223,7 @@ def serve(address, port, ticket, context, stopped, notify, capture=ImageGrab.gra
                                 audio_status(f'音声共有を開始できません · {exc}')
                     try:
                         send_frames(connection, stopped, capture, lossless, inputs, click if can_click else None,
-                                    offers, report_delivery, report_file, file_offer, audio)
+                                    offers, report_delivery, report_file, file_offer, audio, video)
                     except (EOFError, ConnectionError, socket.timeout, ssl.SSLEOFError):
                         if not resume_window or stopped.is_set():
                             return
@@ -233,9 +234,19 @@ def serve(address, port, ticket, context, stopped, notify, capture=ImageGrab.gra
 
 
 def send_frames(connection, stopped, capture, lossless, inputs, click, offers, report_delivery,
-                report_file, file_offer, audio):
+                report_file, file_offer, audio, video=False):
     quality = AdaptiveQuality()
     capture_cache = FrameCache(encode_image)
+    video_track = None
+    if video:
+        connection.sendall(FRAME.pack(VIDEO_OFFER))
+        choice = receive_exact(connection, 1)
+        if choice == b'H':
+            video_track = VideoTrack()
+        elif choice == b'Q':
+            return
+        elif choice != b'J':
+            raise ValueError('動画モードの応答が不正です。')
     previous_payload = None
     deliveries = deque(maxlen=120)
     last_report = time.monotonic()
@@ -253,13 +264,16 @@ def send_frames(connection, stopped, capture, lossless, inputs, click, offers, r
                     report_file('ファイル送信完了' if accepted else 'ファイルが受け取られませんでした')
         start = time.monotonic()
         preset = quality.preset
-        payload = capture_cache.frame(capture(), preset, lossless)
+        picture = capture()
+        payload = video_track.encode(picture, preset) if video_track is not None else capture_cache.frame(picture, preset, lossless)
         if stopped.is_set():
             return
         if audio is not None:
             for packet in audio.take():
                 connection.sendall(FRAME.pack(AUDIO_MARKER) + packet.encode())
-        if payload == previous_payload:
+        if video_track is not None:
+            connection.sendall(FRAME.pack(VIDEO_MARKER) + payload)
+        elif payload == previous_payload:
             connection.sendall(FRAME.pack(0))
         else:
             connection.sendall(FRAME.pack(len(payload)) + payload)
@@ -353,8 +367,30 @@ def frames(address, port, ticket, fingerprint, stopped, clicks=None, connected=N
 
             seen_frame = False
             audio = None
+            decoder = None
+            offered_video = False
             while not stopped.is_set():
                 length, = FRAME.unpack(receive_exact(connection, FRAME.size))
+                if length == VIDEO_OFFER and not (offered_video or seen_frame):
+                    offered_video = True
+                    if stopped.is_set():
+                        connection.sendall(b'Q')
+                        return
+                    try:
+                        decoder = VideoDecoder()
+                    except ImportError:
+                        connection.sendall(b'J')
+                    else:
+                        connection.sendall(b'H')
+                    continue
+                if length == VIDEO_MARKER:
+                    if decoder is None:
+                        raise ValueError('合意していない動画形式です。')
+                    decoded, encoded_bytes = decoder.read(connection, receive_exact)
+                    acknowledge()
+                    seen_frame = True
+                    yield decoded, encoded_bytes
+                    continue
                 if length == AUDIO_MARKER:
                     packet = AudioPacket.read(connection, receive_exact)
                     if audio is None and playback_factory is not None:
@@ -422,7 +458,8 @@ def run_host(address, port, relay=None, metrics_log=None):
     refresh = ttk.Button(monitor_row, text='再検出', command=refresh_displays)
     refresh.pack(side='left', padx=(8, 0))
     ttk.Label(monitor_row, text='画質').pack(side='left', padx=(12, 6))
-    profile = ttk.Combobox(monitor_row, values=('自動（JPEG）', '文字優先（PNG）'), width=15, state='readonly')
+    profile = ttk.Combobox(monitor_row, values=('自動（JPEG）', '文字優先（PNG）', '動画優先（H.264）'),
+                           width=18, state='readonly')
     profile.pack(side='left')
     profile.current(0)
     link = tk.StringVar()
@@ -451,6 +488,13 @@ def run_host(address, port, relay=None, metrics_log=None):
         selected = displays[monitor.current()]
         desktop = virtual_bounds(displays)
         lossless = profile.current() == 1
+        video = profile.current() == 2
+        if video:
+            try:
+                VideoTrack()
+            except ImportError:
+                messagebox.showerror('動画モード', '動画モードにはPyAVが必要です。', parent=root)
+                return
         description = f'{selected.label} を共有します。'
         if mouse:
             description += '\n接続相手によるマウスとキー操作も許可します。'
@@ -488,6 +532,7 @@ def run_host(address, port, relay=None, metrics_log=None):
                           capture=lambda: capture_display(selected, desktop),
                           input_factory=(lambda: WindowsInput(selected.bounds, desktop)) if mouse else None,
                           lossless=lossless,
+                          video=video,
                           offers=offers, report_file=lambda text: messages.put(('file', text)),
                           resume_window=15,
                           file_offer=lambda name, size: await_destination(messages, stopped, name, size),
