@@ -9,6 +9,7 @@ from tkinter import messagebox, ttk
 
 from desk_preview import PORT, main as command_line, run_host, run_view
 from invitation import lan_address
+from mobile_host import run_mobile_host
 
 
 LOOPBACK = '127.0.0.1'
@@ -55,6 +56,7 @@ def choose_role(addresses):
 
     ttk.Button(panel, text='画面を共有する', command=lambda: select('host')).grid(sticky='ew', pady=(0, 6))
     ttk.Button(panel, text='招待コードで接続する', command=lambda: select('view')).grid(sticky='ew')
+    ttk.Button(panel, text='スマホに画面を共有する', command=lambda: select('mobile')).grid(sticky='ew', pady=(6, 0))
     root.mainloop()
     return selection
 
@@ -69,7 +71,10 @@ def main():
         return
     role, address = selection
     try:
-        (run_host if role == 'host' else run_view)(address, PORT)
+        if role == 'mobile':
+            run_mobile_host()
+        else:
+            (run_host if role == 'host' else run_view)(address, PORT)
     except (OSError, tk.TclError) as exc:
         messagebox.showerror('Remote Core', f'画面を開けませんでした。\n{exc}')
 
