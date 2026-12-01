@@ -14,6 +14,7 @@ import secrets
 import socket
 import ssl
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -33,6 +34,7 @@ from frame_cache import FrameCache
 from point import map_point
 from metrics import summarize_delivery
 from metrics_log import MetricsLog
+from native_engine import launch_verified as launch_native_engine
 from quality import AdaptiveQuality
 from remote_input import (EVENT, MAX_EVENTS, KEY_DOWN, KEY_UP, LEFT_DOWN, LEFT_UP, MOVE,
                           RELEASE, RIGHT_DOWN, RIGHT_UP, WHEEL, InputBuffer, InputSession, WindowsInput,
@@ -425,7 +427,7 @@ def frames(address, port, ticket, fingerprint, stopped, clicks=None, connected=N
                 pass
 
 
-def run_host(address, port, relay=None, metrics_log=None):
+def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
     root = tk.Tk()
     root.title('Remote Core · 画面を共有')
     root.resizable(False, False)
@@ -615,13 +617,21 @@ def run_host(address, port, relay=None, metrics_log=None):
     send_button = ttk.Button(panel, text='ファイルを送る', state='disabled',
                              command=lambda: pick_upload(root, stopped, offers))
     send_button.grid(row=8, column=0, sticky='w', pady=(6, 0))
+    if native_manifest is not None:
+        def native_host():
+            try:
+                launch_native_engine(native_manifest)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                messagebox.showerror('互換エンジン', str(exc), parent=root)
+
+        ttk.Button(panel, text='RustDesk互換エンジンを開く', command=native_host).grid(row=9, sticky='w', pady=(6, 0))
     root.protocol('WM_DELETE_WINDOW', close)
     root.bind('<Destroy>', lambda event: root.after_cancel(after_id) if event.widget is root and after_id else None)
     after_id = root.after(50, poll)
     root.mainloop()
 
 
-def run_view(initial_address, port, relay=None, metrics_log=None):
+def run_view(initial_address, port, relay=None, metrics_log=None, native_manifest=None):
     root = tk.Tk()
     root.title('Remote Core · 画面を見る')
     root.geometry('1050x700')
@@ -875,6 +885,14 @@ def run_view(initial_address, port, relay=None, metrics_log=None):
             except (OSError, ValueError) as exc:
                 messagebox.showerror('RustDeskで開く', str(exc), parent=root)
 
+    def open_native():
+        target = simpledialog.askstring('互換エンジンで接続', '検証用のプライベートIPv4アドレス', parent=root)
+        if target:
+            try:
+                launch_native_engine(native_manifest, target)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                messagebox.showerror('互換エンジン', str(exc), parent=root)
+
     start_button = ttk.Button(bar, text='接続', command=start)
     start_button.grid(row=0, column=4, padx=8)
     stop_button = ttk.Button(bar, text='切断', command=stop, state='disabled')
@@ -888,6 +906,8 @@ def run_view(initial_address, port, relay=None, metrics_log=None):
     view_menu = tk.Menu(menu, tearoff=False)
     view_menu.add_command(label='全画面表示を切り替え', accelerator='F11', command=fullscreen)
     view_menu.add_command(label='RustDeskで開く…', command=open_rustdesk)
+    if native_manifest is not None:
+        view_menu.add_command(label='RustDesk互換エンジンで接続…', command=open_native)
     menu.add_cascade(label='表示', menu=view_menu)
     root.configure(menu=menu)
     for pattern, action in (('<Motion>', MOVE), ('<ButtonPress-1>', LEFT_DOWN),
@@ -916,6 +936,7 @@ def main():
     parser.add_argument('--relay-key', type=Path, metavar='FILE')
     parser.add_argument('--route', metavar='HEX')
     parser.add_argument('--metrics-log', type=Path, metavar='CSV')
+    parser.add_argument('--native-engine', type=Path, metavar='MANIFEST')
     settings = parser.parse_args()
     relay = None
     if settings.relay or settings.relay_key or settings.route:
@@ -936,7 +957,7 @@ def main():
             log = cleanup.enter_context(MetricsLog(settings.metrics_log, columns)) if settings.metrics_log else None
         except OSError as exc:
             parser.error(str(exc))
-        run(settings.address, settings.port, relay, log)
+        run(settings.address, settings.port, relay, log, settings.native_engine)
 
 
 if __name__ == '__main__':
