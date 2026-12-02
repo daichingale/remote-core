@@ -11,7 +11,7 @@ from qrcode.image.pil import PilImage
 
 from displays import capture_display, list_displays, virtual_bounds
 from mobile_standby import MobileStandby, forget_standby, load_standby, save_standby
-from mobile_view import BrowserServer, BrowserSession, private_url
+from mobile_view import BrowserServer, BrowserSession, SAVER_QUALITY, private_url
 from remote_input import WindowsInput
 
 
@@ -38,7 +38,7 @@ def run_mobile_host(*, startup=False):
     monitor.current(0)
     monitor.grid(row=3, column=0, sticky='ew', pady=(4, 10))
     ttk.Label(panel, text='転送画質').grid(row=2, column=1, sticky='w', padx=(8, 0))
-    quality = ttk.Combobox(panel, values=('軽量（960px）', '文字優先（1280px）'), state='readonly', width=19)
+    quality = ttk.Combobox(panel, values=('節約（最大640px）', '文字優先（最大1280px）'), state='readonly', width=19)
     quality.current(0)
     quality.grid(row=3, column=1, sticky='ew', padx=(8, 0), pady=(4, 10))
     control = tk.BooleanVar(root, value=False)
@@ -127,7 +127,7 @@ def run_mobile_host(*, startup=False):
 
         session = BrowserSession(settings.origin, capture, [display.label for display in shared],
                                  initial=shared.index(selected), input_factory=input_for if settings.control else None,
-                                 validate_layout=check_layout, quality=(1280, 72) if settings.high_quality else (960, 60),
+                                 validate_layout=check_layout, quality=(1280, 72) if settings.high_quality else SAVER_QUALITY,
                                  registration=settings.registration, register_device=register if enrolling else None)
         qr_image = None
         if settings.registration is None:

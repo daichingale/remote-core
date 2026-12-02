@@ -26,6 +26,9 @@ REMEMBERED_COOKIE = '__Host-remote_core_device'
 REGISTRATION_LIFETIME = 180 * 24 * 60 * 60
 TICKET_LIFETIME = 120
 QUIET_INPUT = 2
+SAVER_QUALITY = (640, 45)
+FRAME_BYTES_PER_SECOND = 4096
+FRAME_BURST_BYTES = 24 * 1024
 
 
 @dataclass(frozen=True)
@@ -39,9 +42,19 @@ class BrowserRegistration:
 
 
 def encode_jpeg(image, quality, _lossless):
-    with io.BytesIO() as buffer:
-        image.save(buffer, format='JPEG', quality=quality)
-        return buffer.getvalue()
+    # Keep each frame small enough to fit the transport allowance even for noisy images.
+    limit = 8 * 1024 if image.width <= 640 and image.height <= 640 else FRAME_BURST_BYTES
+    size = image.size
+    while True:
+        with io.BytesIO() as buffer:
+            if size == image.size:
+                image.save(buffer, format='JPEG', quality=quality)
+            else:
+                with image.resize(size, Image.Resampling.BILINEAR) as smaller:
+                    smaller.save(buffer, format='JPEG', quality=quality)
+            if buffer.tell() <= limit:
+                return buffer.getvalue()
+        size = tuple(max(1, dimension * 3 // 4) for dimension in size)
 
 PAGE = '''<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -80,6 +93,7 @@ const typing = document.querySelector('#typing');
 let previous;
 let generation = 0, rendered = 0, sequence = 0, selected = 0;
 let allowed = false, switching = false, sending = false, pointer = null;
+let viewTimer, framePending = false, viewing = false, retryDelay = 2000;
 const pending = [];
 
 function available() {
@@ -96,19 +110,28 @@ function post(path, body, epoch = generation) {
         headers: {'Content-Type': 'application/octet-stream', 'X-Remote-Generation': String(epoch)}});
 }
 
+function scheduleView(delay) {
+    clearTimeout(viewTimer);
+    if (!document.hidden && viewing && !framePending) viewTimer = setTimeout(view, delay);
+}
+
 async function view() {
+    if (document.hidden || !viewing || framePending) return;
+    framePending = true;
+    let delay = 1200;
     try {
         const response = await fetch('/frame', {cache: 'no-store', headers: {'X-Remote-Frame': String(sequence)}});
         if (!response.ok) throw Error();
         const epoch = Number(response.headers.get('X-Remote-Generation'));
         if (epoch !== generation && !switching) throw Error();
-        if (response.status === 200 && epoch === generation && !switching) {
+        if (!document.hidden && response.status === 200 && epoch === generation && !switching) {
+            delay = 700;
             const next = URL.createObjectURL(await response.blob());
             const decoded = new Image();
             decoded.src = next;
             try {
                 await decoded.decode();
-                if (epoch === generation && !switching) {
+                if (!document.hidden && epoch === generation && !switching) {
                     image.src = next;
                     image.hidden = false;
                     if (previous) URL.revokeObjectURL(previous);
@@ -121,8 +144,8 @@ async function view() {
                 if (previous !== next) URL.revokeObjectURL(next);
             }
         }
-        setTimeout(view, response.status === 204 ? 75 : 20);
     } catch {
+        viewing = false;
         image.hidden = true;
         image.removeAttribute('src');
         if (previous) URL.revokeObjectURL(previous);
@@ -135,13 +158,37 @@ async function view() {
         form.hidden = false;
         button.disabled = false;
         status.textContent = remembered ? 'PCへの再接続を試しています。' : '共有が終了しました。';
-        if (remembered) setTimeout(() => connect(null), 1500);
+        if (remembered) scheduleReconnect();
+    } finally {
+        framePending = false;
+        scheduleView(delay);
     }
 }
 
 let remembered = false;
+let retryTimer;
+function scheduleReconnect() {
+    clearTimeout(retryTimer);
+    if (!document.hidden && remembered && !viewing) {
+        retryTimer = setTimeout(() => connect(null), retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 30000);
+    }
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        clearTimeout(viewTimer);
+        clearTimeout(retryTimer);
+        cancelPointer();
+        return;
+    }
+    if (viewing) scheduleView(0);
+    else if (remembered) scheduleReconnect();
+});
+
 async function connect(ticket) {
     if (button.disabled) return;
+    clearTimeout(retryTimer);
     button.disabled = true;
     code.value = '';
     try {
@@ -158,6 +205,7 @@ async function connect(ticket) {
         if (!response.ok) throw Error();
         const settings = await response.json();
         remembered = Boolean(settings.remembered);
+        retryDelay = 2000;
         generation = settings.generation;
         rendered = sequence = 0;
         selected = settings.display;
@@ -169,11 +217,12 @@ async function connect(ticket) {
         updateControls();
         form.hidden = true;
         status.textContent = allowed ? '操作できます' : '閲覧のみ';
-        view();
+        viewing = true;
+        scheduleView(0);
     } catch {
         button.disabled = false;
         if (ticket === null && remembered) {
-            setTimeout(() => connect(null), 1500);
+            scheduleReconnect();
         } else {
             status.textContent = '接続できませんでした。PCの状態と招待コードを確認してください。';
         }
@@ -328,7 +377,7 @@ def private_url(value):
 
 class BrowserSession:
     def __init__(self, origin, capture, displays, *, initial=0, input_factory=None, validate_layout=None,
-                 quality=(960, 60), registration=None, register_device=None):
+                 quality=SAVER_QUALITY, registration=None, register_device=None):
         self.origin = origin
         self.host = urlsplit(origin).netloc
         self.capture = capture
@@ -348,6 +397,8 @@ class BrowserSession:
         self.closed = False
         self.jpeg = None
         self.next_frame = 0
+        self.frame_bytes = FRAME_BURST_BYTES
+        self.budget_updated = monotonic()
         self.generation = secrets.randbelow(900_000_000) + 1 if self.remembered else 1
         self.sequence = 0
         self.cache = FrameCache(encode_jpeg)
@@ -426,7 +477,17 @@ class BrowserSession:
         with self.lock:
             if not self.authorized(candidate):
                 return None
-            return self.generation, self.sequence, self.jpeg if known != self.sequence else None
+            jpeg = self.jpeg if known != self.sequence else None
+            if jpeg is not None:
+                now = monotonic()
+                self.frame_bytes = min(FRAME_BURST_BYTES,
+                                       self.frame_bytes + (now - self.budget_updated) * FRAME_BYTES_PER_SECOND)
+                self.budget_updated = now
+                if len(jpeg) <= self.frame_bytes:
+                    self.frame_bytes -= len(jpeg)
+                else:
+                    jpeg = None
+            return self.generation, self.sequence, jpeg
 
     def select_display(self, candidate, index):
         with self.lock:
