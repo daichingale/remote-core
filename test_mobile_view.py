@@ -1,15 +1,16 @@
 import http.client
+import hashlib
 import io
 import json
 import threading
 import unittest
-from time import monotonic
+from time import monotonic, time
 from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 from PIL import Image
 
-from mobile_view import BrowserServer, BrowserSession, private_url
+from mobile_view import BrowserRegistration, BrowserServer, BrowserSession, REMEMBERED_COOKIE, private_url
 from remote_input import EVENT, LEFT_DOWN, MOVE
 from test_remote_input import Recorder
 
@@ -126,3 +127,65 @@ class MobileViewTest(unittest.TestCase):
                     'https://user@pc.example.ts.net', ORIGIN + '/private'):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 private_url(url)
+
+    def test_registered_browser_reconnects_with_cookie_and_matching_tailscale_account(self):
+        self.session = self.server.session = BrowserSession(
+            ORIGIN, self.capture, ['ディスプレイ1'], register_device=Mock())
+        register_device = self.session.register_device
+        login = {'Tailscale-User-Login': 'owner@example.com'}
+        join_headers = {'Origin': ORIGIN, 'Content-Type': 'text/plain'}
+        ticket = self.session.ticket
+        self.assertEqual(self.request('POST', '/join', ticket, **join_headers)[0], 401)
+        register_device.side_effect = OSError
+        refused = self.request('POST', '/join', ticket, **join_headers, **login)
+        self.assertEqual(refused[0], 503)
+        self.assertNotIn('Set-Cookie', refused[1])
+        register_device.reset_mock(side_effect=True)
+        joined = self.request('POST', '/join', ticket, **join_headers, **login)
+        self.assertEqual(joined[0], 200)
+        self.assertTrue(json.loads(joined[2])['remembered'])
+        cookie, *flags = joined[1]['Set-Cookie'].split('; ')
+        self.assertTrue(cookie.startswith(REMEMBERED_COOKIE + '='))
+        self.assertTrue({'Secure', 'HttpOnly', 'SameSite=Strict', 'Max-Age=15552000'}.issubset(flags))
+        registration = register_device.call_args.args[0]
+        self.assertEqual(registration.digest, hashlib.sha256(cookie.split('=', 1)[1].encode()).hexdigest())
+        self.assertEqual(self.request('POST', '/join', ticket, **join_headers, **login)[0], 401)
+        self.session.stop()
+        self.assertEqual(self.request('GET', '/session', Cookie=cookie, **login)[0], 401)
+
+        self.session = self.server.session = BrowserSession(
+            ORIGIN, self.capture, ['ディスプレイ1'], registration=registration)
+        self.assertEqual(self.request('POST', '/join', self.session.ticket, **join_headers, **login)[0], 401)
+        for path in ('/session', '/frame'):
+            self.assertEqual(self.request('GET', path, **login)[0], 401)
+            self.assertEqual(self.request('GET', path, Cookie=cookie)[0], 401)
+            self.assertEqual(self.request('GET', path, Cookie=cookie,
+                                          **{'Tailscale-User-Login': 'other@example.com'})[0], 401)
+        self.capture.assert_not_called()
+        status, headers, body = self.request('GET', '/session', Cookie=cookie, **login)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.assertFalse(json.loads(body)['control'])
+        self.assertEqual(self.request('GET', '/frame', Cookie=cookie, **login)[0], 200)
+
+        self.session.registration = BrowserRegistration(registration.digest, registration.login, int(time()) - 1)
+        self.assertEqual(self.request('GET', '/session', Cookie=cookie, **login)[0], 401)
+        self.assertEqual(self.request('GET', '/frame', Cookie=cookie, **login)[0], 401)
+
+    def test_registered_browser_recovers_after_capture_is_temporarily_unavailable(self):
+        token = b'D' * 32
+        registration = BrowserRegistration(hashlib.sha256(token).hexdigest(), 'owner@example.com', int(time()) + 60)
+        headers = {'Tailscale-User-Login': registration.login, 'Cookie': f'{REMEMBERED_COOKIE}={token.decode()}'}
+        self.session = self.server.session = BrowserSession(
+            ORIGIN, self.capture, ['ディスプレイ1'], registration=registration)
+        first = self.request('GET', '/frame', **headers)
+        original_capture = self.capture.side_effect
+        self.capture.side_effect = OSError
+        self.session.next_frame = 0
+        self.assertEqual(self.request('GET', '/frame', **headers)[0], 503)
+        self.assertIsNone(self.session.jpeg)
+        self.capture.side_effect = original_capture
+        self.session.next_frame = 0
+        resumed = self.request('GET', '/frame', **headers)
+        self.assertEqual(resumed[0], 200)
+        self.assertNotEqual(first[1]['X-Remote-Generation'], resumed[1]['X-Remote-Generation'])

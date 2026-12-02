@@ -62,19 +62,23 @@ def choose_role(addresses):
 
 
 def main():
-    if len(sys.argv) > 1:
+    startup = sys.argv[1:] == ['--mobile-standby']
+    if len(sys.argv) > 1 and not startup:
         command_line()
         return
     ctypes.WinDLL('user32').SetProcessDPIAware()
-    selection = choose_role(local_addresses())
-    if selection is None:
-        return
-    role, address = selection
     try:
-        if role == 'mobile':
-            run_mobile_host()
+        if startup:
+            run_mobile_host(startup=True)
         else:
-            (run_host if role == 'host' else run_view)(address, PORT)
+            selection = choose_role(local_addresses())
+            if selection is None:
+                return
+            role, address = selection
+            if role == 'mobile':
+                run_mobile_host()
+            else:
+                (run_host if role == 'host' else run_view)(address, PORT)
     except (OSError, tk.TclError) as exc:
         messagebox.showerror('Remote Core', f'画面を開けませんでした。\n{exc}')
 
