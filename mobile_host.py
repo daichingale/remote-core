@@ -1,6 +1,7 @@
 """Windows consent and session lifetime for the browser viewer."""
 
 from dataclasses import replace
+from queue import Empty, Queue
 import tkinter as tk
 from threading import Thread
 from tkinter import messagebox, ttk
@@ -13,6 +14,7 @@ from displays import capture_display, list_displays, virtual_bounds
 from mobile_standby import MobileStandby, forget_standby, load_standby, save_standby
 from mobile_view import BrowserServer, BrowserSession, SAVER_QUALITY, private_url
 from remote_input import WindowsInput
+from tailscale_status import check_serve
 
 
 def run_mobile_host(*, startup=False):
@@ -227,12 +229,38 @@ def run_mobile_host(*, startup=False):
         stop()
         root.destroy()
 
+    def diagnose():
+        diagnosis_button.state(['disabled'])
+        result = Queue()
+
+        def poll():
+            try:
+                addresses, detail = result.get_nowait()
+            except Empty:
+                root.after(100, poll)
+                return
+            diagnosis_button.state(['!disabled'])
+            entered = url.get().strip().rstrip('/')
+            if addresses and not entered and not url.instate(['readonly']):
+                url.insert(0, addresses[0])
+            if addresses and entered and entered not in addresses:
+                detail += '\n入力欄と一致する転送がありません。'
+            if addresses:
+                detail += '\n' + '\n'.join(addresses)
+            detail += '\n共有状態: ' + ('待ち受け中' if server is not None else '停止中')
+            messagebox.showinfo('スマホ接続の診断', detail, parent=root)
+
+        Thread(target=lambda: result.put(check_serve()), daemon=True).start()
+        root.after(100, poll)
+
     share = ttk.Button(panel, text='共有を開始', command=start)
     share.grid(row=11, column=0, sticky='w')
     stop_button = ttk.Button(panel, text='停止（一時）', command=stop)
     stop_button.grid(row=11, column=1, sticky='e')
     revoke_button = ttk.Button(panel, text='登録と自動起動を解除', command=revoke)
     revoke_button.grid(row=12, column=0, sticky='w', pady=(8, 0))
+    diagnosis_button = ttk.Button(panel, text='接続を診断', command=diagnose)
+    diagnosis_button.grid(row=12, column=1, sticky='e', pady=(8, 0))
     root.protocol('WM_DELETE_WINDOW', close)
     if saved is not None:
         url.insert(0, saved.origin)
