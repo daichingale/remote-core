@@ -1,5 +1,7 @@
 """Browser sessions behind a private HTTPS reverse proxy."""
 
+from dataclasses import dataclass
+import hashlib
 import hmac
 import io
 import json
@@ -9,7 +11,7 @@ import socket
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import BoundedSemaphore, Lock
-from time import monotonic
+from time import monotonic, time
 from urllib.parse import urlsplit
 
 from PIL import Image
@@ -20,14 +22,39 @@ from remote_input import EVENT, MAX_EVENTS, InputSession, decode_batch
 
 PORT = 49436
 COOKIE = 'remote_core_view'
+REMEMBERED_COOKIE = '__Host-remote_core_device'
+REGISTRATION_LIFETIME = 180 * 24 * 60 * 60
 TICKET_LIFETIME = 120
 QUIET_INPUT = 2
+SAVER_QUALITY = (640, 45)
+FRAME_BYTES_PER_SECOND = 4096
+FRAME_BURST_BYTES = 24 * 1024
+
+
+@dataclass(frozen=True)
+class BrowserRegistration:
+    digest: str
+    login: str
+    expires: int
+
+    def expired(self):
+        return time() >= self.expires
 
 
 def encode_jpeg(image, quality, _lossless):
-    with io.BytesIO() as buffer:
-        image.save(buffer, format='JPEG', quality=quality)
-        return buffer.getvalue()
+    # Keep each frame small enough to fit the transport allowance even for noisy images.
+    limit = 8 * 1024 if image.width <= 640 and image.height <= 640 else FRAME_BURST_BYTES
+    size = image.size
+    while True:
+        with io.BytesIO() as buffer:
+            if size == image.size:
+                image.save(buffer, format='JPEG', quality=quality)
+            else:
+                with image.resize(size, Image.Resampling.BILINEAR) as smaller:
+                    smaller.save(buffer, format='JPEG', quality=quality)
+            if buffer.tell() <= limit:
+                return buffer.getvalue()
+        size = tuple(max(1, dimension * 3 // 4) for dimension in size)
 
 PAGE = '''<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -66,6 +93,7 @@ const typing = document.querySelector('#typing');
 let previous;
 let generation = 0, rendered = 0, sequence = 0, selected = 0;
 let allowed = false, switching = false, sending = false, pointer = null;
+let viewTimer, framePending = false, viewing = false, retryDelay = 2000;
 const pending = [];
 
 function available() {
@@ -82,18 +110,28 @@ function post(path, body, epoch = generation) {
         headers: {'Content-Type': 'application/octet-stream', 'X-Remote-Generation': String(epoch)}});
 }
 
+function scheduleView(delay) {
+    clearTimeout(viewTimer);
+    if (!document.hidden && viewing && !framePending) viewTimer = setTimeout(view, delay);
+}
+
 async function view() {
+    if (document.hidden || !viewing || framePending) return;
+    framePending = true;
+    let delay = 1200;
     try {
         const response = await fetch('/frame', {cache: 'no-store', headers: {'X-Remote-Frame': String(sequence)}});
         if (!response.ok) throw Error();
         const epoch = Number(response.headers.get('X-Remote-Generation'));
-        if (response.status === 200 && epoch === generation && !switching) {
+        if (epoch !== generation && !switching) throw Error();
+        if (!document.hidden && response.status === 200 && epoch === generation && !switching) {
+            delay = 700;
             const next = URL.createObjectURL(await response.blob());
             const decoded = new Image();
             decoded.src = next;
             try {
                 await decoded.decode();
-                if (epoch === generation && !switching) {
+                if (!document.hidden && epoch === generation && !switching) {
                     image.src = next;
                     image.hidden = false;
                     if (previous) URL.revokeObjectURL(previous);
@@ -106,8 +144,8 @@ async function view() {
                 if (previous !== next) URL.revokeObjectURL(next);
             }
         }
-        setTimeout(view, response.status === 204 ? 75 : 20);
     } catch {
+        viewing = false;
         image.hidden = true;
         image.removeAttribute('src');
         if (previous) URL.revokeObjectURL(previous);
@@ -119,19 +157,55 @@ async function view() {
         screens.hidden = true;
         form.hidden = false;
         button.disabled = false;
-        status.textContent = '共有が終了しました。再接続にはPCで新しい共有を開始してください。';
+        status.textContent = remembered ? 'PCへの再接続を試しています。' : '共有が終了しました。';
+        if (remembered) scheduleReconnect();
+    } finally {
+        framePending = false;
+        scheduleView(delay);
     }
 }
 
-async function join(ticket) {
+let remembered = false;
+let retryTimer;
+function scheduleReconnect() {
+    clearTimeout(retryTimer);
+    if (!document.hidden && remembered && !viewing) {
+        retryTimer = setTimeout(() => connect(null), retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 30000);
+    }
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        clearTimeout(viewTimer);
+        clearTimeout(retryTimer);
+        cancelPointer();
+        return;
+    }
+    if (viewing) scheduleView(0);
+    else if (remembered) scheduleReconnect();
+});
+
+async function connect(ticket) {
     if (button.disabled) return;
+    clearTimeout(retryTimer);
     button.disabled = true;
     code.value = '';
     try {
-        const response = await fetch('/join', {method: 'POST', body: ticket,
-            headers: {'Content-Type': 'text/plain'}, cache: 'no-store'});
+        const response = ticket === null
+            ? await fetch('/session', {cache: 'no-store'})
+            : await fetch('/join', {method: 'POST', body: ticket,
+                headers: {'Content-Type': 'text/plain'}, cache: 'no-store'});
+        if (ticket === null && response.status === 401) {
+            if (remembered) status.textContent = '登録が無効です。PCで共有を開始してください。';
+            remembered = false;
+            button.disabled = false;
+            return;
+        }
         if (!response.ok) throw Error();
         const settings = await response.json();
+        remembered = Boolean(settings.remembered);
+        retryDelay = 2000;
         generation = settings.generation;
         rendered = sequence = 0;
         selected = settings.display;
@@ -143,10 +217,15 @@ async function join(ticket) {
         updateControls();
         form.hidden = true;
         status.textContent = allowed ? '操作できます' : '閲覧のみ';
-        view();
+        viewing = true;
+        scheduleView(0);
     } catch {
         button.disabled = false;
-        status.textContent = '接続できませんでした。共有の状態と招待コードを確認してください。';
+        if (ticket === null && remembered) {
+            scheduleReconnect();
+        } else {
+            status.textContent = '接続できませんでした。PCの状態と招待コードを確認してください。';
+        }
     }
 }
 
@@ -265,16 +344,19 @@ typing.addEventListener('submit', async (event) => {
 
 form.addEventListener('submit', (event) => {
     event.preventDefault();
-    join(code.value.trim());
+    connect(code.value.trim());
 });
 
 function openInvitation() {
     const prefix = '#invite=';
-    if (!location.hash.startsWith(prefix)) return;
+    if (!location.hash.startsWith(prefix)) {
+        connect(null);
+        return;
+    }
     const ticket = location.hash.slice(prefix.length);
     history.replaceState(null, '', location.pathname + location.search);
     if (/^[A-Za-z0-9_-]{24}$/.test(ticket)) {
-        join(ticket);
+        connect(ticket);
     } else {
         status.textContent = '招待リンクを確認するか、PCの招待コードを入力してください。';
     }
@@ -295,7 +377,7 @@ def private_url(value):
 
 class BrowserSession:
     def __init__(self, origin, capture, displays, *, initial=0, input_factory=None, validate_layout=None,
-                 quality=(960, 60)):
+                 quality=SAVER_QUALITY, registration=None, register_device=None):
         self.origin = origin
         self.host = urlsplit(origin).netloc
         self.capture = capture
@@ -309,10 +391,15 @@ class BrowserSession:
         self.lock = Lock()
         self.capture_lock = Lock()
         self.session = None
+        self.registration = registration
+        self.register_device = register_device
+        self.remembered = registration is not None or register_device is not None
         self.closed = False
         self.jpeg = None
         self.next_frame = 0
-        self.generation = 1
+        self.frame_bytes = FRAME_BURST_BYTES
+        self.budget_updated = monotonic()
+        self.generation = secrets.randbelow(900_000_000) + 1 if self.remembered else 1
         self.sequence = 0
         self.cache = FrameCache(encode_jpeg)
         self.capture_generation = 0
@@ -322,22 +409,39 @@ class BrowserSession:
     def invitation_url(self):
         return f'{self.origin}/#invite={self.ticket}'
 
-    def join(self, candidate):
+    def join(self, candidate, login=''):
         with self.lock:
-            if (self.closed or self.session is not None or monotonic() >= self.expires
+            if (self.closed or self.session is not None or self.registration is not None
+                    or monotonic() >= self.expires or (self.remembered and not login)
                     or not hmac.compare_digest(candidate, self.ticket.encode('ascii'))):
                 return None
-            self.session = secrets.token_urlsafe(24)
-            return self.session
+            token = secrets.token_urlsafe(24)
+            if self.register_device is not None:
+                registration = BrowserRegistration(hashlib.sha256(token.encode('ascii')).hexdigest(),
+                                                   login, int(time()) + REGISTRATION_LIFETIME)
+                self.register_device(registration)
+                self.registration = registration
+            else:
+                self.session = token
+            return token
 
     def authorized(self, candidate):
-        return (not self.closed and self.session is not None
-                and hmac.compare_digest(candidate, self.session.encode('ascii')))
+        if self.closed or not candidate:
+            return False
+        if self.registration is not None:
+            return (not self.registration.expired()
+                    and hmac.compare_digest(hashlib.sha256(candidate).hexdigest(), self.registration.digest))
+        return self.session is not None and hmac.compare_digest(candidate, self.session.encode('ascii'))
 
-    def settings(self):
+    def settings(self, candidate):
         with self.lock:
-            return {'displays': self.displays, 'display': self.display, 'generation': self.generation,
-                    'control': self.input_factory is not None}
+            if not self.authorized(candidate):
+                return None
+            settings = {'displays': self.displays, 'display': self.display, 'generation': self.generation,
+                        'control': self.input_factory is not None}
+            if self.remembered:
+                settings['remembered'] = True
+            return settings
 
     def frame(self, candidate, known):
         with self.lock:
@@ -352,9 +456,18 @@ class BrowserSession:
                 if self.capture_generation != generation:
                     self.cache = FrameCache(encode_jpeg)
                     self.capture_generation = generation
-                with self.capture(display) as picture:
-                    picture.thumbnail((self.edge, self.edge), Image.Resampling.BILINEAR)
-                    jpeg = self.cache.frame(picture, self.quality)
+                try:
+                    with self.capture(display) as picture:
+                        picture.thumbnail((self.edge, self.edge), Image.Resampling.BILINEAR)
+                        jpeg = self.cache.frame(picture, self.quality)
+                except OSError:
+                    if self.remembered:
+                        with self.lock:
+                            self.release_input()
+                            if self.jpeg is not None:
+                                self.generation += 1
+                                self.jpeg = None
+                    raise
                 with self.lock:
                     if generation == self.generation and not self.closed and jpeg != self.jpeg:
                         self.jpeg = jpeg
@@ -364,7 +477,17 @@ class BrowserSession:
         with self.lock:
             if not self.authorized(candidate):
                 return None
-            return self.generation, self.sequence, self.jpeg if known != self.sequence else None
+            jpeg = self.jpeg if known != self.sequence else None
+            if jpeg is not None:
+                now = monotonic()
+                self.frame_bytes = min(FRAME_BURST_BYTES,
+                                       self.frame_bytes + (now - self.budget_updated) * FRAME_BYTES_PER_SECOND)
+                self.budget_updated = now
+                if len(jpeg) <= self.frame_bytes:
+                    self.frame_bytes -= len(jpeg)
+                else:
+                    jpeg = None
+            return self.generation, self.sequence, jpeg
 
     def select_display(self, candidate, index):
         with self.lock:
@@ -417,14 +540,14 @@ class BrowserSession:
         with self.lock:
             if self.closed:
                 return 'closed'
-            if self.session is not None:
+            if self.session is not None or self.registration is not None:
                 if monotonic() - self.last_input >= QUIET_INPUT:
                     try:
                         self.release_input()
                     except OSError:
                         self.closed = True
                         return 'closed'
-                return 'active'
+                return 'expired' if self.registration and self.registration.expired() else 'active'
             return 'expired' if monotonic() >= self.expires else 'waiting'
 
 
@@ -441,7 +564,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         if cookie is not None:
-            self.send_header('Set-Cookie', f'{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict')
+            self.send_header('Set-Cookie', cookie)
         if frame_info is not None:
             generation, sequence = frame_info
             self.send_header('X-Remote-Generation', str(generation))
@@ -451,8 +574,19 @@ class BrowserHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def credential(self):
-        matches = re.findall(r'(?:^|;\s*)' + COOKIE + r'=([A-Za-z0-9_-]{32})(?=;|$)', self.headers.get('Cookie', ''))
+        session = self.server.session
+        name = COOKIE
+        if session.remembered:
+            if session.registration is None or self.tailscale_login() != session.registration.login:
+                return b''
+            name = REMEMBERED_COOKIE
+        matches = re.findall(r'(?:^|;\s*)' + name + r'=([A-Za-z0-9_-]{32})(?=;|$)',
+                             '; '.join(self.headers.get_all('Cookie') or []))
         return matches[0].encode('ascii') if len(matches) == 1 else b''
+
+    def tailscale_login(self):
+        values = self.headers.get_all('Tailscale-User-Login') or []
+        return values[0] if len(values) == 1 and re.fullmatch(r'[!-~]{1,512}', values[0]) else ''
 
     def number(self, header):
         values = self.headers.get_all(header) or []
@@ -466,11 +600,17 @@ class BrowserHandler(BaseHTTPRequestHandler):
                  '/screen.css': (CSS, 'text/css; charset=utf-8')}
         if self.path in pages:
             return self.reply(HTTPStatus.OK, *pages[self.path])
+        if self.path == '/session':
+            return self.reply_settings(session.settings(self.credential()))
         if self.path != '/frame':
             return self.reply(HTTPStatus.NOT_FOUND)
         try:
             frame = session.frame(self.credential(), self.number('X-Remote-Frame'))
-        except (OSError, RuntimeError, ValueError):
+        except OSError:
+            if not session.remembered:
+                session.stop()
+            return self.reply(HTTPStatus.SERVICE_UNAVAILABLE)
+        except (RuntimeError, ValueError):
             session.stop()
             return self.reply(HTTPStatus.SERVICE_UNAVAILABLE)
         if frame is None:
@@ -500,10 +640,17 @@ class BrowserHandler(BaseHTTPRequestHandler):
         if len(body) != length:
             return self.reply(HTTPStatus.BAD_REQUEST)
         if self.path == '/join':
-            token = session.join(body)
+            try:
+                token = session.join(body, self.tailscale_login())
+            except OSError:
+                return self.reply(HTTPStatus.SERVICE_UNAVAILABLE)
             if token is None:
                 return self.reply(HTTPStatus.UNAUTHORIZED)
-            return self.reply(HTTPStatus.OK, json.dumps(session.settings()).encode(), 'application/json', cookie=token)
+            cookie = f'{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict'
+            if session.remembered:
+                cookie = (f'{REMEMBERED_COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; '
+                          f'Max-Age={REGISTRATION_LIFETIME}')
+            return self.reply_settings(session.settings(token.encode('ascii')), cookie)
         credential = self.credential()
         generation = self.number('X-Remote-Generation')
         try:
@@ -523,10 +670,15 @@ class BrowserHandler(BaseHTTPRequestHandler):
             return self.reply(HTTPStatus.CONFLICT)
         except ValueError:
             return self.reply(HTTPStatus.BAD_REQUEST)
-        except OSError:
+        except (OSError, RuntimeError):
             session.stop()
             return self.reply(HTTPStatus.SERVICE_UNAVAILABLE)
         self.reply(HTTPStatus.NO_CONTENT)
+
+    def reply_settings(self, settings, cookie=None):
+        if settings is None:
+            return self.reply(HTTPStatus.UNAUTHORIZED)
+        return self.reply(HTTPStatus.OK, json.dumps(settings).encode(), 'application/json', cookie=cookie)
 
 
 class BrowserServer(ThreadingHTTPServer):
