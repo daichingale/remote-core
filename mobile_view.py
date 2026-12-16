@@ -56,34 +56,132 @@ def encode_jpeg(image, quality, _lossless):
                 return buffer.getvalue()
         size = tuple(max(1, dimension * 3 // 4) for dimension in size)
 
-PAGE = '''<!doctype html><html lang="ja"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+PAGE = '''<!doctype html>
+<html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Remote Core</title><link rel="stylesheet" href="/screen.css">
-<main><h1>Remote Core</h1><form id="pair"><label for="code">PCの招待コード</label>
-<input id="code" type="password" required maxlength="24" autocomplete="off" autocapitalize="none" spellcheck="false">
-<button type="submit">接続</button></form>
-<p role="status"></p>
-<label id="screens" hidden>ディスプレイ <select aria-label="ディスプレイ"></select></label>
-<div id="controls" hidden>
-<div class="tools"><button id="right" type="button" aria-pressed="false">右クリック</button>
-<button data-wheel="1" type="button">上にスクロール</button><button data-wheel="0" type="button">下にスクロール</button></div>
-<form id="typing"><input aria-label="PCに送る文字" maxlength="64" autocomplete="off"><button>文字を送信</button></form>
-<div class="tools"><button data-key="13" type="button">Enter</button><button data-key="8" type="button">Backspace</button>
-<button data-key="9" type="button">Tab</button><button data-key="27" type="button">Esc</button></div></div>
-<img alt="共有中のPC画面" hidden></main><script src="/screen.js" defer></script></html>'''.encode('utf-8')
+<main data-state="ready">
+<header class="masthead">
+  <div class="identity"><span class="mark" aria-hidden="true">R</span><span>Remote Core</span></div>
+  <span class="state" aria-hidden="true" id="connection-state">未接続</span>
+</header>
+<section class="join-panel" id="join-panel" aria-labelledby="join-title">
+  <p class="eyebrow">PCへの接続</p>
+  <h1 id="join-title">いつものPCを開く。</h1>
+  <p class="intro">接続先のPCで発行された招待コードを使います。すでに登録しているブラウザーは、そのまま接続できます。</p>
+  <form id="pair" aria-describedby="invite-note">
+    <label for="code">PCの招待コード</label>
+    <div class="pair-entry">
+      <input id="code" type="password" required maxlength="24" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <button type="submit" class="primary">接続する</button>
+    </div>
+    <p id="invite-note" class="hint">招待コードは2分・1回限り。PCで操作を許可するまでは閲覧のみです。</p>
+  </form>
+</section>
+<p role="status" class="notice" hidden></p>
+<section id="viewer" aria-label="共有画面" hidden>
+  <div class="view-head">
+    <p id="mode-label" class="mode"></p>
+    <label id="screens" hidden>画面 <select aria-label="ディスプレイ"></select></label>
+  </div>
+  <div class="frame"><p id="frame-placeholder">PCの画面を読み込み中…</p>
+    <img alt="共有中のPC画面" hidden>
+  </div>
+  <div id="controls" class="remote-tools" hidden>
+    <div class="tools" aria-label="マウス操作">
+      <button id="right" type="button" aria-pressed="false">右クリック</button>
+      <button data-wheel="1" type="button" aria-label="上にスクロール">↑ 上へ</button>
+      <button data-wheel="0" type="button" aria-label="下にスクロール">↓ 下へ</button>
+    </div>
+    <form id="typing">
+      <label for="remote-text">PCに文字を送る</label>
+      <div class="typing-entry">
+        <input id="remote-text" maxlength="64" autocomplete="off" enterkeyhint="send" placeholder="変換を確定してから送信">
+        <button type="submit" class="primary">送信</button>
+      </div>
+    </form>
+    <div class="tools keys" aria-label="基本キー">
+      <button data-key="13" type="button">Enter</button><button data-key="8" type="button">Backspace</button>
+      <button data-key="9" type="button">Tab</button><button data-key="27" type="button">Esc</button>
+    </div>
+  </div>
+</section>
+<footer>Remote Core <span>閲覧のみが既定です</span></footer>
+</main><script src="/screen.js" defer></script></html>'''.encode('utf-8')
 
-CSS = b'''body{margin:0;background:#111923;color:#ecf2fd;font:16px system-ui,sans-serif}
-main{max-width:1000px;margin:auto;padding:1rem}h1{font-size:1.25rem}form{display:grid;gap:.65rem;max-width:22rem}
-input,button,select{font:inherit;border:1px solid #8596ae;border-radius:.5rem;padding:.6rem}button{background:#cce3ff;color:#102139}
-button[aria-pressed=true]{background:#17487a;color:white}.tools,#typing{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0}
-#typing input{min-width:8rem;flex:1}img{display:block;width:100%;height:auto;margin-top:.65rem;user-select:none;-webkit-user-select:none}
-img.control{touch-action:none;cursor:crosshair;-webkit-touch-callout:none}[hidden]{display:none!important}'''
+CSS = b''':root{
+ color-scheme:light;--page:#eef2f8;--panel:#fff;--ink:#142239;--muted:#45566d;
+ --line:#ccd7e6;--focus:#2e64c6;--blue:#154bb7;--blue-hover:#104094;--studio:#101b2d;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.6 system-ui,-apple-system,sans-serif}
+main{max-width:1100px;margin:auto;padding:0 max(14px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+.masthead{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:64px;border-bottom:1px solid var(--line)}
+.identity{display:flex;align-items:center;gap:9px;font-weight:780;white-space:nowrap;letter-spacing:-.025em}
+.mark{display:grid;place-items:center;width:28px;height:28px;color:white;background:var(--blue);border-radius:6px;font-weight:780;font-size:15px}
+.state{padding:2px 9px;border:1px solid var(--line);border-radius:4px;background:#fff;font-size:.76rem;font-weight:700;white-space:nowrap}
+[data-state=online] .state{border-color:#9ac6ae;color:#185a39;background:#f0f9f3}
+[data-state=joining] .state,[data-state=reconnecting] .state{color:#174194;border-color:#adc2e8;background:#f0f5ff}
+[data-state=error] .state{color:#8a252a;border-color:#e1bbc0;background:#fff4f5}
+.join-panel{max-width:500px;margin:clamp(18px,5vw,54px) auto 12px;padding:clamp(14px,4vw,34px);background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--blue);border-radius:8px;box-shadow:0 10px 28px #20324e0a}
+.eyebrow{margin:0;color:var(--blue);font-size:.81rem;font-weight:700;letter-spacing:.08em}
+h1{font-size:clamp(1.52rem,5.2vw,2.6rem);line-height:1.25;margin:8px 0 12px;letter-spacing:-.045em}
+.intro{color:var(--muted);margin:0 0 16px;font-size:.92rem}
+form{display:grid;gap:6px;min-width:0}
+label{font-size:.85rem;font-weight:730}
+.pair-entry,.typing-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.hint,footer{font-size:.78rem;color:var(--muted)}
+.hint{margin:1px 0 0}
+input,button,select{min-width:0;min-height:46px;border:1px solid var(--line);border-radius:5px;background:#fff;color:var(--ink);font:inherit;padding:5px 10px}
+button{font-size:.84rem;font-weight:730;white-space:nowrap;cursor:pointer;touch-action:manipulation}
+.primary{background:var(--blue);border-color:var(--blue);color:white}
+button:hover:not(:disabled){border-color:var(--focus);background:#eef4ff}
+button.primary:hover:not(:disabled){background:var(--blue-hover);color:white}
+button[aria-pressed=true]{background:#dfeaff;color:#173b85;border-color:var(--blue)}
+button:disabled,input:disabled{cursor:default;opacity:.67}
+:where(input,button,select):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.notice{max-width:600px;margin:10px auto;padding:7px 10px;background:#fff;border-left:3px solid var(--blue);font-size:.85rem}
+[data-state=error] .notice{border-left-color:#a64049}
+.view-head{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
+.mode{margin:0;color:var(--muted);font-size:.83rem;font-weight:700}
+#screens{display:flex;align-items:center;gap:6px}
+.frame{background:var(--studio);color:#e2ecfc;border:1px solid #273853;border-radius:7px;overflow:hidden}
+#frame-placeholder{margin:0;padding:30px 12px;text-align:center;color:#e2ecfc;font-size:.9rem}
+img{display:block;width:100%;height:auto;user-select:none;-webkit-user-select:none}
+img.control{touch-action:none;cursor:crosshair;-webkit-touch-callout:none}
+.remote-tools{display:grid;gap:8px;margin-top:8px}
+.tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.keys{grid-template-columns:repeat(4,minmax(0,1fr))}
+.keys button{padding-inline:2px}
+footer{display:flex;justify-content:space-between;gap:8px;margin-top:14px;border-top:1px solid var(--line);padding:7px 0}
+@media (min-width:750px){.remote-tools{grid-template-columns:1fr 1fr;align-items:end}.keys{grid-column:1}}
+[hidden]{display:none!important}'''
 
 SCRIPT = '''
 const form = document.querySelector('#pair');
 const code = form.querySelector('input');
 const button = form.querySelector('button');
 const status = document.querySelector('[role=status]');
+const shell = document.querySelector('main');
+const stateBadge = document.querySelector('#connection-state');
+const joinPanel = document.querySelector('#join-panel');
+const viewer = document.querySelector('#viewer');
+const modeLabel = document.querySelector('#mode-label');
+const placeholder = document.querySelector('#frame-placeholder');
+const connectionLabels = {
+    ready: '未接続', joining: '接続中', online: '接続済み',
+    reconnecting: '再接続中', error: '未接続'
+};
+function updateStatus(state, message = '') {
+    shell.dataset.state = state;
+    stateBadge.textContent = connectionLabels[state];
+    status.textContent = message;
+    status.hidden = !message;
+}
+function notice(message) {
+    status.textContent = message;
+    status.hidden = !message;
+}
 const image = document.querySelector('img');
 const screens = document.querySelector('#screens');
 const selector = screens.querySelector('select');
@@ -134,6 +232,8 @@ async function view() {
                 if (!document.hidden && epoch === generation && !switching) {
                     image.src = next;
                     image.hidden = false;
+                    placeholder.hidden = true;
+                    if (rendered !== epoch) updateStatus('online');
                     if (previous) URL.revokeObjectURL(previous);
                     previous = next;
                     rendered = epoch;
@@ -155,9 +255,12 @@ async function view() {
         pending.length = 0;
         controls.hidden = true;
         screens.hidden = true;
-        form.hidden = false;
+        joinPanel.hidden = form.hidden = false;
+        viewer.hidden = true;
+        placeholder.hidden = false;
         button.disabled = false;
-        status.textContent = remembered ? 'PCへの再接続を試しています。' : '共有が終了しました。';
+        if (remembered) updateStatus('reconnecting', 'PCへの再接続を試しています。');
+        else updateStatus('error', '共有が終了しました。PCで新しい招待コードを発行してください。');
         if (remembered) scheduleReconnect();
     } finally {
         framePending = false;
@@ -190,6 +293,8 @@ async function connect(ticket) {
     if (button.disabled) return;
     clearTimeout(retryTimer);
     button.disabled = true;
+    if (ticket !== null || remembered) updateStatus(remembered ? 'reconnecting' : 'joining',
+        remembered ? '登録済みのPCへ接続しています。' : 'PCへ接続しています。');
     code.value = '';
     try {
         const response = ticket === null
@@ -197,7 +302,8 @@ async function connect(ticket) {
             : await fetch('/join', {method: 'POST', body: ticket,
                 headers: {'Content-Type': 'text/plain'}, cache: 'no-store'});
         if (ticket === null && response.status === 401) {
-            if (remembered) status.textContent = '登録が無効です。PCで共有を開始してください。';
+            if (remembered) updateStatus('error', '登録が無効です。PCで共有を開始してください。');
+            else updateStatus('ready');
             remembered = false;
             button.disabled = false;
             return;
@@ -215,8 +321,11 @@ async function connect(ticket) {
         screens.hidden = settings.displays.length < 2;
         controls.hidden = !allowed;
         updateControls();
-        form.hidden = true;
-        status.textContent = allowed ? '操作できます' : '閲覧のみ';
+        joinPanel.hidden = form.hidden = true;
+        viewer.hidden = false;
+        placeholder.hidden = false;
+        modeLabel.textContent = allowed ? '操作が許可されています' : '閲覧のみ';
+        updateStatus('joining', 'PCの画面を待っています。');
         viewing = true;
         scheduleView(0);
     } catch {
@@ -224,7 +333,7 @@ async function connect(ticket) {
         if (ticket === null && remembered) {
             scheduleReconnect();
         } else {
-            status.textContent = '接続できませんでした。PCの状態と招待コードを確認してください。';
+            updateStatus('error', '接続できませんでした。PCの状態と招待コードを確認してください。');
         }
     }
 }
@@ -240,10 +349,13 @@ selector.addEventListener('change', async () => {
         if (!result.ok) throw Error();
         generation = (await result.json()).generation;
         selected = target;
-        if (rendered !== generation) image.hidden = true;
+        if (rendered !== generation) {
+            image.hidden = true;
+            placeholder.hidden = false;
+        }
     } catch {
         selector.value = selected;
-        status.textContent = '画面を切り替えられませんでした。';
+        notice('画面を切り替えられませんでした。');
     } finally {
         switching = selector.disabled = false;
         updateControls();
@@ -278,7 +390,7 @@ async function flushInput() {
     } catch {
         pending.length = 0;
         pointer = null;
-        status.textContent = '入力を送信できませんでした。';
+        notice('入力を送信できませんでした。');
     } finally {
         sending = false;
         flushInput();
@@ -329,16 +441,27 @@ document.querySelectorAll('[data-key]').forEach((item) => item.addEventListener(
     addEvent(6, key);
     addEvent(7, key);
 }));
+const textField = typing.querySelector('input');
+let composing = false, sendingText = false;
+textField.addEventListener('compositionstart', () => { composing = true; });
+textField.addEventListener('compositionend', () => { composing = false; });
+textField.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (composing || event.isComposing || event.keyCode === 229)) event.preventDefault();
+});
 typing.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const field = typing.querySelector('input');
-    if (!available() || !field.value) return;
+    if (!available() || composing || sendingText || !textField.value) return;
+    const text = textField.value;
+    sendingText = true;
     try {
-        const response = await post('/text', new TextEncoder().encode(field.value));
+        const response = await post('/text', new TextEncoder().encode(text));
         if (!response.ok) throw Error();
-        field.value = '';
+        if (textField.value === text) textField.value = '';
+        notice('PCに文字を送りました。');
     } catch {
-        status.textContent = '文字を送信できませんでした。';
+        notice('文字を送信できませんでした。入力は残しています。');
+    } finally {
+        sendingText = false;
     }
 });
 
@@ -358,7 +481,7 @@ function openInvitation() {
     if (/^[A-Za-z0-9_-]{24}$/.test(ticket)) {
         connect(ticket);
     } else {
-        status.textContent = '招待リンクを確認するか、PCの招待コードを入力してください。';
+        updateStatus('error', '招待リンクを確認するか、PCの招待コードを入力してください。');
     }
 }
 

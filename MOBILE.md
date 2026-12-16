@@ -38,3 +38,7 @@ Windowsのサインイン時にRemote Coreの共有ウィンドウが開き、�
 Serveの443番ポートが空いているPCでは、標準HTTPSのURLも使えます。PCで `tailscale serve --bg --https=443 http://127.0.0.1:49436` を実行し、表示されたポート表記なしのURLをRemote Coreに入力します。待機モードに登録済みの場合は、PCで登録を解除して新しいURLで登録し直します。Tailscaleへの接続自体が利用できない回線では、別の許可された回線が必要です。
 
 Remote CoreはPC内部の `127.0.0.1:49436` で接続を待ち受けます。スマホとPCの間の通信はTailscale ServeのHTTPSを使います。Serveの転送設定を外す場合は `tailscale serve --https=8443 off` を実行します。HTTPSを初めて有効にする際は、証明書の台帳に機器のDNS名が記録される場合があります。[TailscaleのHTTPSの説明](https://tailscale.com/docs/how-to/set-up-https-certificates)
+
+## 新しい接続画面
+
+「接続中」は共有画面の受信待ちです。最初の映像が表示されると「接続済み」に変わり、映像の上に閲覧のみ／操作許可を表示します。操作を許可した場合は、映像の下に右クリック、スクロール、文字入力があります。日本語はスマホで変換を確定してから「送信」を押してください。通信エラー時に入力は消えません。
