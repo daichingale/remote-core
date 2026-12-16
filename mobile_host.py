@@ -53,7 +53,7 @@ def run_mobile_host(*, startup=False):
     switching_option = ttk.Checkbutton(panel, text='スマホからすべてのディスプレイに切り替えることを許可', variable=switching)
     switching_option.grid(row=6, column=0, columnspan=2, sticky='w', pady=(0, 8))
     standby = tk.BooleanVar(root, value=False)
-    standby_option = ttk.Checkbutton(panel, text='このブラウザーを登録し、Windowsサインイン時に自動起動する',
+    standby_option = ttk.Checkbutton(panel, text='登録した端末からいつでも接続できるようにする',
                                      variable=standby)
     standby_option.grid(row=7, column=0, columnspan=2, sticky='w', pady=(0, 8))
     if len(displays) == 1:
@@ -77,8 +77,7 @@ def run_mobile_host(*, startup=False):
 
     def start():
         if saved is not None:
-            start_server(saved, enrolling=False)
-            return
+            return start_server(saved, enrolling=False)
         try:
             origin = private_url(url.get())
         except ValueError as exc:
@@ -88,7 +87,7 @@ def run_mobile_host(*, startup=False):
         shared = displays if switching.get() else [selected]
         mode = 'マウスと文字入力を許可します。' if control.get() else '閲覧のみで共有します。'
         scope = '\n'.join(display.label for display in shared)
-        notice = ('\n登録後180日間、このブラウザーから接続できます。Windowsにサインインすると自動で待機します。'
+        notice = ('\n登録後180日間、このブラウザーから接続できます。Windowsへのサインイン後は自動で待機し、×を押しても待機は続きます。'
                   if standby.get() else '')
         if not messagebox.askyesno('スマホへの共有', f'共有するディスプレイ\n{scope}\n\n{mode}{notice}\n開始しますか？',
                                    parent=root):
@@ -156,10 +155,13 @@ def run_mobile_host(*, startup=False):
             show_standby(settings)
         sync_controls()
         root.after(250, update_status, session)
+        return True
 
     def show_standby(settings):
         mode = '操作許可' if settings.control else '閲覧のみ'
-        status.set(f'登録したブラウザーからの接続を受け付けています（{mode}）。\n{settings.origin}')
+        root.title('Remote Core · 自動待機中')
+        status.set(f'登録したブラウザーから接続できます（{mode}）。\n{settings.origin}'
+                   '\n×で最小化できます。待機をやめるときは「停止（一時）」を押してください。')
 
     def update_status(session):
         nonlocal saved
@@ -195,6 +197,7 @@ def run_mobile_host(*, startup=False):
             server.server_close()
             server = None
         hide_invitation()
+        root.title('Remote Core · スマホに画面を共有')
         if saved is None:
             control.set(False)
             switching.set(False)
@@ -229,6 +232,9 @@ def run_mobile_host(*, startup=False):
         revoke_button.state(['!disabled' if saved or error else 'disabled'])
 
     def close():
+        if server is not None and server.session.registration is not None and server.session.status() == 'active':
+            root.iconify()
+            return
         stop()
         root.destroy()
 
@@ -276,6 +282,10 @@ def run_mobile_host(*, startup=False):
     elif error:
         status.set(error)
     sync_controls()
+    def start_on_sign_in():
+        if start():
+            root.iconify()
+
     if startup and saved is not None:
-        root.after(0, start)
+        root.after_idle(start_on_sign_in)
     root.mainloop()

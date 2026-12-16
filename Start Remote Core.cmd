@@ -25,6 +25,11 @@ echo Installing Remote Core dependencies for this folder...
 "%PY%" -m pip install --disable-pip-version-check -r requirements.txt
 if errorlevel 1 goto setup_failed
 :launch
+if not exist ".venv\Scripts\pythonw.exe" goto console_launch
+start "" ".venv\Scripts\pythonw.exe" "%~dp0remote_core.py"
+if errorlevel 1 goto setup_failed
+exit /b 0
+:console_launch
 "%PY%" "%~dp0remote_core.py"
 if errorlevel 1 goto setup_failed
 exit /b 0

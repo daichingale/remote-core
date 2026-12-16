@@ -53,11 +53,16 @@ def load_standby():
 
 
 def startup_command():
-    executable = f'"{sys.executable}"'
+    executable = Path(sys.executable)
+    args = ''
     if not getattr(sys, 'frozen', False):
+        # Microsoft's Python installs pythonw next to python; don't open a console at sign-in.
+        windowed = executable.with_name('pythonw.exe')
+        if executable.name.lower() == 'python.exe' and windowed.is_file():
+            executable = windowed
         script = Path(__file__).with_name('remote_core.py').resolve()
-        executable += f' "{script}"'
-    command = f'{executable} --mobile-standby'
+        args = f' "{script}"'
+    command = f'"{executable}"{args} --mobile-standby'
     if len(command) > 260:
         raise OSError('起動ファイルの場所が長すぎます。短いパスのフォルダーに移動してください。')
     return command
