@@ -11,10 +11,11 @@ import qrcode
 from qrcode.image.pil import PilImage
 
 from displays import capture_display, list_displays, virtual_bounds
-from mobile_standby import MobileStandby, forget_standby, load_standby, save_standby
+from mobile_standby import MobileStandby, forget_standby, load_standby, save_standby, startup_diagnostic
 from mobile_view import BrowserServer, BrowserSession, SAVER_QUALITY, private_url
 from remote_input import WindowsInput
 from tailscale_status import check_serve
+from ui_theme import configure
 
 
 def run_mobile_host(*, startup=False):
@@ -27,42 +28,44 @@ def run_mobile_host(*, startup=False):
         return
 
     root = tk.Tk()
+    configure(root)
     root.title('Remote Core · スマホに画面を共有')
     root.resizable(False, False)
     panel = ttk.Frame(root, padding=20)
     panel.grid(sticky='nsew')
-    ttk.Label(panel, text='Tailscale ServeのHTTPSアドレス').grid(row=0, column=0, sticky='w')
+    ttk.Label(panel, text='スマホに画面を共有', style='Brand.TLabel').grid(row=0, column=0, columnspan=2, sticky='w')
+    ttk.Label(panel, text='Tailscale ServeのHTTPSアドレス', style='Muted.TLabel').grid(row=1, column=0, sticky='nw')
     url = ttk.Entry(panel, width=54)
-    url.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(4, 10))
+    url.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(4, 10))
     displays = list_displays()
-    ttk.Label(panel, text='最初に共有する画面').grid(row=2, column=0, sticky='w')
+    ttk.Label(panel, text='最初に共有する画面').grid(row=3, column=0, sticky='w')
     monitor = ttk.Combobox(panel, values=[display.label for display in displays], state='readonly')
     monitor.current(0)
-    monitor.grid(row=3, column=0, sticky='ew', pady=(4, 10))
-    ttk.Label(panel, text='転送画質').grid(row=2, column=1, sticky='w', padx=(8, 0))
+    monitor.grid(row=4, column=0, sticky='ew', pady=(4, 10))
+    ttk.Label(panel, text='転送画質').grid(row=3, column=1, sticky='w', padx=(8, 0))
     quality = ttk.Combobox(panel, values=('節約（最大640px）', '文字優先（最大1280px）'), state='readonly', width=19)
     quality.current(0)
-    quality.grid(row=3, column=1, sticky='ew', padx=(8, 0), pady=(4, 10))
+    quality.grid(row=4, column=1, sticky='ew', padx=(8, 0), pady=(4, 10))
     control = tk.BooleanVar(root, value=False)
     switching = tk.BooleanVar(root, value=False)
     control_option = ttk.Checkbutton(panel, text='スマホからの操作を許可', variable=control)
-    control_option.grid(row=4, column=0, columnspan=2, sticky='w')
+    control_option.grid(row=5, column=0, columnspan=2, sticky='w')
     switching_option = ttk.Checkbutton(panel, text='スマホからすべてのディスプレイに切り替えることを許可', variable=switching)
-    switching_option.grid(row=5, column=0, columnspan=2, sticky='w', pady=(0, 8))
+    switching_option.grid(row=6, column=0, columnspan=2, sticky='w', pady=(0, 8))
     standby = tk.BooleanVar(root, value=False)
-    standby_option = ttk.Checkbutton(panel, text='このブラウザーを登録し、Windowsサインイン時に自動起動する',
+    standby_option = ttk.Checkbutton(panel, text='Windowsサインイン後、登録した端末からの接続を自動で待つ',
                                      variable=standby)
-    standby_option.grid(row=6, column=0, columnspan=2, sticky='w', pady=(0, 8))
+    standby_option.grid(row=7, column=0, columnspan=2, sticky='w', pady=(0, 8))
     if len(displays) == 1:
         switching_option.state(['disabled'])
     qr = ttk.Label(panel)
-    qr.grid(row=7, column=0, columnspan=2)
+    qr.grid(row=8, column=0, columnspan=2)
     qr.grid_remove()
     code = tk.StringVar(root)
-    ttk.Label(panel, text='手入力する場合の招待コード').grid(row=8, column=0, sticky='w')
-    ttk.Entry(panel, textvariable=code, state='readonly').grid(row=9, column=0, columnspan=2, sticky='ew')
+    ttk.Label(panel, text='手入力する場合の招待コード').grid(row=9, column=0, sticky='w')
+    ttk.Entry(panel, textvariable=code, state='readonly').grid(row=10, column=0, columnspan=2, sticky='ew')
     status = tk.StringVar(root, value='共有していません')
-    ttk.Label(panel, textvariable=status, wraplength=420).grid(row=10, column=0, columnspan=2, sticky='w', pady=10)
+    ttk.Label(panel, textvariable=status, wraplength=420).grid(row=11, column=0, columnspan=2, sticky='w', pady=10)
     server = None
     running = None
 
@@ -74,8 +77,7 @@ def run_mobile_host(*, startup=False):
 
     def start():
         if saved is not None:
-            start_server(saved, enrolling=False)
-            return
+            return start_server(saved, enrolling=False)
         try:
             origin = private_url(url.get())
         except ValueError as exc:
@@ -85,7 +87,7 @@ def run_mobile_host(*, startup=False):
         shared = displays if switching.get() else [selected]
         mode = 'マウスと文字入力を許可します。' if control.get() else '閲覧のみで共有します。'
         scope = '\n'.join(display.label for display in shared)
-        notice = ('\n登録後180日間、このブラウザーから接続できます。Windowsにサインインすると自動で待機します。'
+        notice = ('\n登録後180日間、このブラウザーから接続できます。Windowsへのサインイン後は自動で待機し、×を押しても待機は続きます。'
                   if standby.get() else '')
         if not messagebox.askyesno('スマホへの共有', f'共有するディスプレイ\n{scope}\n\n{mode}{notice}\n開始しますか？',
                                    parent=root):
@@ -153,10 +155,13 @@ def run_mobile_host(*, startup=False):
             show_standby(settings)
         sync_controls()
         root.after(250, update_status, session)
+        return True
 
     def show_standby(settings):
         mode = '操作許可' if settings.control else '閲覧のみ'
-        status.set(f'登録したブラウザーからの接続を受け付けています（{mode}）。\n{settings.origin}')
+        root.title('Remote Core · 自動待機中')
+        status.set(f'登録したブラウザーから接続できます（{mode}）。\n{settings.origin}'
+                   '\n×で最小化できます。待機をやめるときは「停止（一時）」を押してください。')
 
     def update_status(session):
         nonlocal saved
@@ -192,6 +197,7 @@ def run_mobile_host(*, startup=False):
             server.server_close()
             server = None
         hide_invitation()
+        root.title('Remote Core · スマホに画面を共有')
         if saved is None:
             control.set(False)
             switching.set(False)
@@ -226,6 +232,9 @@ def run_mobile_host(*, startup=False):
         revoke_button.state(['!disabled' if saved or error else 'disabled'])
 
     def close():
+        if server is not None and server.session.registration is not None and server.session.status() == 'active':
+            root.iconify()
+            return
         stop()
         root.destroy()
 
@@ -248,19 +257,21 @@ def run_mobile_host(*, startup=False):
             if addresses:
                 detail += '\n' + '\n'.join(addresses)
             detail += '\n共有状態: ' + ('待ち受け中' if server is not None else '停止中')
+            detail += '\n次回サインイン時の自動起動: ' + startup_diagnostic(saved, config_invalid=bool(error))
+            detail += '\nWindowsサインイン前の接続: 未対応'
             messagebox.showinfo('スマホ接続の診断', detail, parent=root)
 
         Thread(target=lambda: result.put(check_serve()), daemon=True).start()
         root.after(100, poll)
 
-    share = ttk.Button(panel, text='共有を開始', command=start)
-    share.grid(row=11, column=0, sticky='w')
+    share = ttk.Button(panel, text='共有を開始', style='Primary.TButton', command=start)
+    share.grid(row=12, column=0, sticky='w')
     stop_button = ttk.Button(panel, text='停止（一時）', command=stop)
-    stop_button.grid(row=11, column=1, sticky='e')
+    stop_button.grid(row=12, column=1, sticky='e')
     revoke_button = ttk.Button(panel, text='登録と自動起動を解除', command=revoke)
-    revoke_button.grid(row=12, column=0, sticky='w', pady=(8, 0))
+    revoke_button.grid(row=13, column=0, sticky='w', pady=(8, 0))
     diagnosis_button = ttk.Button(panel, text='接続を診断', command=diagnose)
-    diagnosis_button.grid(row=12, column=1, sticky='e', pady=(8, 0))
+    diagnosis_button.grid(row=13, column=1, sticky='e', pady=(8, 0))
     root.protocol('WM_DELETE_WINDOW', close)
     if saved is not None:
         url.insert(0, saved.origin)
@@ -273,6 +284,10 @@ def run_mobile_host(*, startup=False):
     elif error:
         status.set(error)
     sync_controls()
+    def start_on_sign_in():
+        if start():
+            root.iconify()
+
     if startup and saved is not None:
-        root.after(0, start)
+        root.after_idle(start_on_sign_in)
     root.mainloop()

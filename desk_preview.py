@@ -47,6 +47,9 @@ from transfer import FILE_MARKER, MAX_FILE, read_offer, receive_file, send_file
 from video_stream import VIDEO_MARKER, VIDEO_OFFER, VideoDecoder, VideoTrack
 
 
+from ui_theme import VIEWPORT, configure
+
+
 PORT = 49435
 TICKET_LIFETIME = 120
 MAX_FRAME = 8 * 1024 * 1024
@@ -423,12 +426,14 @@ def frames(address, port, ticket, fingerprint, stopped, clicks=None, connected=N
 
 def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
     root = tk.Tk()
+    configure(root)
     root.title('Remote Core · 画面を共有')
     root.resizable(False, False)
     panel = ttk.Frame(root, padding=20)
     panel.grid(sticky='nsew')
     endpoint = f'{address}:{port}' if relay is None else f'リレー {relay.address[0]}:{relay.address[1]}'
-    ttk.Label(panel, text=f'共有先  {endpoint}').grid(sticky='w')
+    ttk.Label(panel, text='画面の共有', style='Brand.TLabel').grid(sticky='w')
+    ttk.Label(panel, text=f'接続先のアドレス  {endpoint}', style='Muted.TLabel').grid(sticky='w')
     status = tk.StringVar(value='共有していません')
     ttk.Label(panel, textvariable=status).grid(sticky='w', pady=(8, 0))
     delivery = tk.StringVar()
@@ -630,7 +635,7 @@ def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
                     audio_option.state(['!disabled'])
         after_id = root.after(50, poll)
 
-    start_button = ttk.Button(panel, text='共有する', command=start)
+    start_button = ttk.Button(panel, text='共有する', style='Primary.TButton', command=start)
     start_button.grid(row=7, column=0, sticky='w')
     stop_button = ttk.Button(panel, text='共有を停止', command=stop, state='disabled')
     stop_button.grid(row=7, column=0, sticky='e')
@@ -653,6 +658,7 @@ def run_host(address, port, relay=None, metrics_log=None, native_manifest=None):
 
 def run_view(initial_address, port, relay=None, metrics_log=None, native_manifest=None):
     root = tk.Tk()
+    configure(root)
     root.title('Remote Core · 画面を見る')
     root.geometry('1050x700')
     root.columnconfigure(0, weight=1)
@@ -670,8 +676,9 @@ def run_view(initial_address, port, relay=None, metrics_log=None, native_manifes
     ttk.Label(bar, text='招待コード' if relay is None else '共有コード').grid(row=0, column=2, padx=(0, 6))
     code_entry = ttk.Entry(bar, textvariable=code, show='•')
     code_entry.grid(row=0, column=3, sticky='ew')
-    ttk.Label(root, textvariable=status, padding=(12, 0, 12, 8)).grid(row=1, sticky='w')
-    canvas = tk.Label(root, background='#18212e', borderwidth=0, padx=0, pady=0, takefocus=True)
+    ttk.Label(root, textvariable=status, style='Status.TLabel').grid(row=1, sticky='ew')
+    canvas = tk.Label(root, text='招待コードを入力して接続', background=VIEWPORT, foreground='#D9E6F7',
+                      font=('TkDefaultFont', 13), borderwidth=0, padx=0, pady=0, takefocus=True)
     canvas.grid(row=2, sticky='nsew')
     latest = queue.Queue(maxsize=1)
     controls = InputBuffer()
@@ -789,7 +796,7 @@ def run_view(initial_address, port, relay=None, metrics_log=None, native_manifes
         image = current_frame.copy()
         image.thumbnail((max(1, canvas.winfo_width()), max(1, canvas.winfo_height())), Image.Resampling.LANCZOS)
         photo = ImageTk.PhotoImage(image)
-        canvas.configure(image=photo)
+        canvas.configure(image=photo, text='')
         canvas.image = photo
         image_rect = (image.width, image.height)
 
@@ -837,7 +844,7 @@ def run_view(initial_address, port, relay=None, metrics_log=None, native_manifes
                     status.set('切断しました')
                 stopped.set()
                 shown = 0
-                canvas.configure(image='')
+                canvas.configure(image='', text='招待コードを入力して接続')
                 canvas.configure(cursor='')
                 canvas.image = None
                 current_frame = None
@@ -916,7 +923,7 @@ def run_view(initial_address, port, relay=None, metrics_log=None, native_manifes
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 messagebox.showerror('互換エンジン', str(exc), parent=root)
 
-    start_button = ttk.Button(bar, text='接続', command=start)
+    start_button = ttk.Button(bar, text='接続', style='Primary.TButton', command=start)
     start_button.grid(row=0, column=4, padx=8)
     stop_button = ttk.Button(bar, text='切断', command=stop, state='disabled')
     stop_button.grid(row=0, column=5)
