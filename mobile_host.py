@@ -11,7 +11,7 @@ import qrcode
 from qrcode.image.pil import PilImage
 
 from displays import capture_display, list_displays, virtual_bounds
-from mobile_standby import MobileStandby, forget_standby, load_standby, save_standby
+from mobile_standby import MobileStandby, forget_standby, load_standby, save_standby, startup_diagnostic
 from mobile_view import BrowserServer, BrowserSession, SAVER_QUALITY, private_url
 from remote_input import WindowsInput
 from tailscale_status import check_serve
@@ -53,7 +53,7 @@ def run_mobile_host(*, startup=False):
     switching_option = ttk.Checkbutton(panel, text='スマホからすべてのディスプレイに切り替えることを許可', variable=switching)
     switching_option.grid(row=6, column=0, columnspan=2, sticky='w', pady=(0, 8))
     standby = tk.BooleanVar(root, value=False)
-    standby_option = ttk.Checkbutton(panel, text='登録した端末からいつでも接続できるようにする',
+    standby_option = ttk.Checkbutton(panel, text='Windowsサインイン後、登録した端末からの接続を自動で待つ',
                                      variable=standby)
     standby_option.grid(row=7, column=0, columnspan=2, sticky='w', pady=(0, 8))
     if len(displays) == 1:
@@ -257,6 +257,8 @@ def run_mobile_host(*, startup=False):
             if addresses:
                 detail += '\n' + '\n'.join(addresses)
             detail += '\n共有状態: ' + ('待ち受け中' if server is not None else '停止中')
+            detail += '\n次回サインイン時の自動起動: ' + startup_diagnostic(saved, config_invalid=bool(error))
+            detail += '\nWindowsサインイン前の接続: 未対応'
             messagebox.showinfo('スマホ接続の診断', detail, parent=root)
 
         Thread(target=lambda: result.put(check_serve()), daemon=True).start()

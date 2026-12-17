@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+from time import time
 import winreg
 
 from mobile_view import BrowserRegistration, private_url
@@ -66,6 +67,30 @@ def startup_command():
     if len(command) > 260:
         raise OSError('起動ファイルの場所が長すぎます。短いパスのフォルダーに移動してください。')
     return command
+
+
+def startup_diagnostic(settings, *, config_invalid=False, now=None):
+    """Read only: check registration and the current user's next-sign-in entry."""
+    if config_invalid:
+        return '登録情報を読み取れません。登録を解除してやり直してください。'
+    if settings is None or settings.registration is None:
+        return '端末未登録のため無効です。'
+    if settings.registration.expires <= (time() if now is None else now):
+        return '端末の登録期限が切れました。登録し直してください。'
+    try:
+        expected = startup_command()
+    except OSError:
+        return '現在の配置では自動起動を登録できません。短いパスに配置してください。'
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, access=winreg.KEY_QUERY_VALUE) as key:
+            command, value_type = winreg.QueryValueEx(key, RUN_NAME)
+    except FileNotFoundError:
+        return '自動起動の設定がありません。登録をやり直してください。'
+    except OSError:
+        return 'Windowsの自動起動設定を読み取れませんでした。'
+    if value_type != winreg.REG_SZ or command != expected:
+        return '自動起動の設定が今の起動ファイルと一致しません。移動後は登録し直してください。'
+    return '設定あり。Windowsへのサインイン後に起動します。'
 
 
 def save_standby(settings, registration):
