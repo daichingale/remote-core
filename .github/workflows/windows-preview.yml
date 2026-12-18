@@ -45,11 +45,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
           Copy-Item PORTABLE.md,MOBILE.md,RELEASE-CHECK.md -Destination 'dist/Remote Core'
           Compress-Archive -Path 'dist/Remote Core' -DestinationPath 'Remote-Core-Windows-x64-preview.zip'
-      - name: Launch the unpacked build from a clean directory
+      - name: Launch the unpacked build from a Japanese path
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = Join-Path $env:RUNNER_TEMP 'Remote Core clean launch'
+          # Portable ZIPs are often extracted under Japanese names; exercise this without the source tree.
+          $target = Join-Path $env:RUNNER_TEMP 'Remote Core 日本語の作業フォルダー (試用版)'
           Expand-Archive -LiteralPath 'Remote-Core-Windows-x64-preview.zip' -DestinationPath $target
           $folder = Join-Path $target 'Remote Core'
           $exe = Join-Path $folder 'Remote Core.exe'
