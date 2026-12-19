@@ -193,6 +193,13 @@ let generation = 0, rendered = 0, sequence = 0, selected = 0;
 let allowed = false, switching = false, sending = false, pointer = null;
 let viewTimer, framePending = false, viewing = false, retryDelay = 2000;
 const pending = [];
+const readDeadlineMs = 8000;
+
+function openReadDeadline() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), readDeadlineMs);
+    return {signal: controller.signal, close: () => clearTimeout(timer)};
+}
 
 function available() {
     return allowed && !switching && rendered === generation && rendered > 0;
@@ -217,8 +224,10 @@ async function view() {
     if (document.hidden || !viewing || framePending) return;
     framePending = true;
     let delay = 1200;
+    const deadline = openReadDeadline();
     try {
-        const response = await fetch('/frame', {cache: 'no-store', headers: {'X-Remote-Frame': String(sequence)}});
+        const response = await fetch('/frame', {cache: 'no-store', signal: deadline.signal,
+            headers: {'X-Remote-Frame': String(sequence)}});
         if (!response.ok) throw Error();
         const epoch = Number(response.headers.get('X-Remote-Generation'));
         if (epoch !== generation && !switching) throw Error();
@@ -263,6 +272,7 @@ async function view() {
         else updateStatus('error', '共有が終了しました。PCで新しい招待コードを発行してください。');
         if (remembered) scheduleReconnect();
     } finally {
+        deadline.close();
         framePending = false;
         scheduleView(delay);
     }
@@ -296,9 +306,10 @@ async function connect(ticket) {
     if (ticket !== null || remembered) updateStatus(remembered ? 'reconnecting' : 'joining',
         remembered ? '登録済みのPCへ接続しています。' : 'PCへ接続しています。');
     code.value = '';
+    const deadline = ticket === null ? openReadDeadline() : null;
     try {
         const response = ticket === null
-            ? await fetch('/session', {cache: 'no-store'})
+            ? await fetch('/session', {cache: 'no-store', signal: deadline.signal})
             : await fetch('/join', {method: 'POST', body: ticket,
                 headers: {'Content-Type': 'text/plain'}, cache: 'no-store'});
         if (ticket === null && response.status === 401) {
@@ -335,6 +346,8 @@ async function connect(ticket) {
         } else {
             updateStatus('error', '接続できませんでした。PCの状態と招待コードを確認してください。');
         }
+    } finally {
+        deadline?.close();
     }
 }
 
