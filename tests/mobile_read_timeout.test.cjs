@@ -89,8 +89,91 @@ async function scenario(stallInBody) {
     assert.equal(timers.size, 0);
 }
 
+async function imeScenario() {
+    const nodes = new Map(), timers = new Map(), textCalls = [];
+    let next = 0, answerText;
+    const element = () => ({
+        children: new Map(), listeners: new Map(), dataset: {}, value: '',
+        classList: {toggle() {}},
+        querySelector(key) {
+            if (!this.children.has(key)) this.children.set(key, element());
+            return this.children.get(key);
+        },
+        querySelectorAll: () => [],
+        addEventListener(name, handler) { this.listeners.set(name, handler); },
+        replaceChildren() {}, removeAttribute(key) { delete this[key]; }
+    });
+    const document = {hidden: false, addEventListener() {}, querySelectorAll: () => [],
+        querySelector(key) {
+            if (!nodes.has(key)) nodes.set(key, element());
+            return nodes.get(key);
+        }};
+    const runEvent = (target, name, props = {}) => {
+        let prevented = false;
+        const result = target.listeners.get(name)({
+            ...props, preventDefault() { prevented = true; }
+        });
+        return {result, prevented};
+    };
+    client.runInNewContext({
+        document, window: {addEventListener() {}}, location: {hash: ''},
+        AbortController, TextEncoder, URL: {createObjectURL: () => 'blob:mock', revokeObjectURL() {}},
+        Image: class {async decode() {}}, Option: function() {},
+        setTimeout(fn, delay) { timers.set(++next, {fn, delay}); return next; },
+        clearTimeout(id) { timers.delete(id); },
+        async fetch(url, options = {}) {
+            if (url === '/session') return {ok: true, status: 200, json: async () => ({
+                remembered: true, generation: 3, display: 0, control: true, displays: ['Mock']
+            })};
+            if (url === '/frame') return {ok: true, status: 200,
+                headers: {get: name => name === 'X-Remote-Generation' ? '3' : '1'},
+                blob: async () => ({})};
+            assert.equal(url, '/text');
+            assert.equal(options.method, 'POST');
+            assert.equal(options.headers['X-Remote-Generation'], '3');
+            textCalls.push(Buffer.from(options.body).toString('utf8'));
+            return new Promise(resolve => { answerText = resolve; });
+        }
+    });
+    await drain();
+    const typing = nodes.get('#typing'), field = typing.querySelector('input');
+    field.value = '未描画';
+    await runEvent(typing, 'submit').result;
+    assert.equal(textCalls.length, 0, 'input waits for an authorized rendered frame');
+    const scheduled = [...timers].find(([, item]) => item.delay === 0);
+    assert.ok(scheduled, 'first frame scheduled');
+    timers.delete(scheduled[0]); scheduled[1].fn(); await drain();
+    assert.equal(nodes.get('main').dataset.state, 'online');
+    field.value = '変換中';
+    runEvent(field, 'compositionstart');
+    assert.equal(runEvent(field, 'keydown', {key: 'Enter'}).prevented, true);
+    assert.equal(runEvent(typing, 'submit').prevented, true);
+    assert.equal(textCalls.length, 0, 'composition never sends text');
+    runEvent(field, 'compositionend');
+    assert.equal(runEvent(field, 'keydown', {key: 'Enter', isComposing: true}).prevented, true);
+    assert.equal(runEvent(field, 'keydown', {key: 'Enter', keyCode: 229}).prevented, true);
+    assert.equal(runEvent(field, 'keydown', {key: 'Enter'}).prevented, false);
+    field.value = '京都・合奏🎺';
+    const failed = runEvent(typing, 'submit').result;
+    assert.deepEqual(textCalls, ['京都・合奏🎺']);
+    answerText({ok: false, status: 503}); await failed;
+    assert.equal(field.value, '京都・合奏🎺', 'failed request preserves text');
+    assert.equal(textCalls.length, 1, 'no automatic retry for text');
+    const retry = runEvent(typing, 'submit').result;
+    await runEvent(typing, 'submit').result;
+    assert.deepEqual(textCalls, ['京都・合奏🎺', '京都・合奏🎺'], 'one in-flight submission');
+    field.value = '次の文章';
+    answerText({ok: true, status: 200}); await retry;
+    assert.equal(field.value, '次の文章', 'editing during a send preserves the new text');
+    const success = runEvent(typing, 'submit').result;
+    answerText({ok: true, status: 200}); await success;
+    assert.deepEqual(textCalls, ['京都・合奏🎺', '京都・合奏🎺', '次の文章']);
+    assert.equal(field.value, '', 'successful send clears the unchanged text');
+}
+
 (async () => {
     await scenario(false);
     await scenario(true);
-    console.log('PASS stalled frame headers/body, stalled session, backoff, and stop after revocation');
+    await imeScenario();
+    console.log('PASS stalled frame headers/body, stalled session, backoff, and stop after revocation; IME composition, failed and duplicate submissions, editing during send');
 })().catch(error => { console.error(error); process.exitCode = 1; });
