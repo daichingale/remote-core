@@ -10,8 +10,8 @@ assert.ok(script, 'mobile browser script exists');
 const client = new vm.Script(script[1], {filename: 'screen.js'});
 const drain = () => new Promise(resolve => setImmediate(resolve));
 
-async function scenario(stallInBody) {
-    const nodes = new Map(), timers = new Map(), calls = [];
+async function scenario(stallInBody, pauseHidden = false) {
+    const nodes = new Map(), timers = new Map(), calls = [], listeners = new Map();
     let time = 0, next = 0, sessions = 0;
     const element = () => ({
         children: new Map(), dataset: {}, classList: {toggle() {}},
@@ -23,7 +23,7 @@ async function scenario(stallInBody) {
         replaceChildren() {}, removeAttribute(key) { delete this[key]; }
     });
     const document = {
-        hidden: false, addEventListener() {}, querySelectorAll: () => [],
+        hidden: false, addEventListener(name, fn) { listeners.set(name, fn); }, querySelectorAll: () => [],
         querySelector(key) {
             if (!nodes.has(key)) nodes.set(key, element());
             return nodes.get(key);
@@ -75,6 +75,29 @@ async function scenario(stallInBody) {
     await advance(8000);
     assert.equal(nodes.get('main').dataset.state, 'reconnecting',
         'stalled frame must leave the viewing state by its deadline');
+    if (pauseHidden) {
+        await advance(9000);
+        document.hidden = true;
+        listeners.get('visibilitychange')();
+        await advance(60000);
+        assert.deepEqual(calls, [['/session', 0], ['/frame', 0]],
+            'no retry polling while the mobile tab is hidden');
+        document.hidden = false;
+        listeners.get('visibilitychange')();
+        await advance(63999);
+        assert.equal(sessions, 1, 'keep bounded reconnect backoff after showing the tab');
+        await advance(64000);
+        assert.equal(sessions, 2);
+        await advance(79999);
+        assert.equal(sessions, 2);
+        await advance(80000);
+        assert.equal(sessions, 3);
+        assert.equal(nodes.get('main').dataset.state, 'error', 'revocation permanently stops retries');
+        await advance(120000);
+        assert.deepEqual(calls, [['/session', 0], ['/frame', 0], ['/session', 64000], ['/session', 80000]]);
+        assert.equal(timers.size, 0);
+        return;
+    }
     await advance(9999);
     assert.equal(sessions, 1, 'keep the backoff before reconnecting');
     await advance(10000);
@@ -174,6 +197,7 @@ async function imeScenario() {
 (async () => {
     await scenario(false);
     await scenario(true);
+    await scenario(false, true);
     await imeScenario();
-    console.log('PASS stalled frame headers/body, stalled session, backoff, and stop after revocation; IME composition, failed and duplicate submissions, editing during send');
+    console.log('PASS stalled frame headers/body, stalled session, backoff, and stop after revocation; hidden-tab polling pause/resume; IME composition, failed and duplicate submissions, editing during send');
 })().catch(error => { console.error(error); process.exitCode = 1; });
